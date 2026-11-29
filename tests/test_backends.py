@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -585,6 +587,42 @@ def test_orb_missing_local_path_still_errors(
         )
 
 
+@pytest.mark.parametrize("forcefield_importable", [False, True], ids=["missing-runtime", "old-models"])
+def test_orb_reference_tests_skip_when_prerequisites_missing(
+    tmp_path: Path, forcefield_importable: bool,
+):
+    package = tmp_path / "orb_models"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    if forcefield_importable:
+        forcefield = package / "forcefield"
+        forcefield.mkdir()
+        (forcefield / "__init__.py").touch()
+        (forcefield / "calculator.py").write_text("ORBCalculator = object\n")
+        (forcefield / "pretrained.py").write_text(
+            "ORB_PRETRAINED_MODELS = {'orb-v2': object}\n"
+        )
+    checkpoint = tmp_path / "reference.ckpt"
+    checkpoint.touch()
+    test_root = Path(__file__).resolve().parent
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(tmp_path), str(test_root.parent / "src"))),
+        "PYTEST_ADDOPTS": "",
+        "VPMDK_ORB_REFERENCE_MODEL": str(checkpoint),
+    }
+    completed = subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-q", "-rs",
+            str(test_root / "integration" / "test_orb.py")
+            + "::test_cpu_orb_energy_with_reused_calculator",
+        ],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "2 skipped" in completed.stdout
+
+
 def test_remote_uri_needs_opt_in_allow_remote_uri(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -598,8 +636,9 @@ def test_remote_uri_needs_opt_in_allow_remote_uri(
         )
 
 
-def test_orb_remote_uri_reaches_the_model_factory(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("compile_tag", "expected"), [(None, False), ("0", False), ("1", True)])
+def test_orb_remote_uri_and_compile_reach_the_model_factory(
+    monkeypatch: pytest.MonkeyPatch, compile_tag: str | None, expected: bool,
 ):
     # End-to-end: an explicit remote MODEL overrides the factory's bundled
     # default weights and is forwarded to the loader as weights_path.
@@ -607,6 +646,7 @@ def test_orb_remote_uri_reaches_the_model_factory(
 
     def factory(*, weights_path, device, precision, compile, train):
         seen["weights_path"] = weights_path
+        seen["compile"] = compile
         return object()
 
     monkeypatch.setattr(
@@ -616,11 +656,13 @@ def test_orb_remote_uri_reaches_the_model_factory(
         vpmdk, "ORB_PRETRAINED_MODELS", {vpmdk.DEFAULT_ORB_MODEL: factory}
     )
 
-    vpmdk._build_orb_calculator(
-        {"MODEL": "https://example.invalid/orb-weights.ckpt", "DEVICE": "cpu"}
-    )
+    tags = {"MODEL": "https://example.invalid/orb-weights.ckpt", "DEVICE": "cpu"}
+    if compile_tag is not None:
+        tags["ORB_COMPILE"] = compile_tag
+    vpmdk._build_orb_calculator(tags)
 
     assert seen["weights_path"] == "https://example.invalid/orb-weights.ckpt"
+    assert seen["compile"] is expected
 
 
 def test_shared_model_resolver_never_treats_matlantis_path_shape_as_local(

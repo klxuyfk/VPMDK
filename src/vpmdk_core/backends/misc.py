@@ -145,7 +145,11 @@ def _build_orb_calculator(bcar_tags: Dict[str, str]):
     device = bcar_tags.get("DEVICE")
     precision = bcar_tags.get("ORB_PRECISION") or "float32-high"
     compile_value = bcar_tags.get("ORB_COMPILE")
-    compile_flag = None if compile_value is None else root._coerce_bool_tag(compile_value, "ORB_COMPILE")
+    # PyTorch 2.6.0 CPU Inductor can compile ORB-v3 incorrectly with one
+    # thread, and later processes can reuse that graph from the FX cache.
+    compile_flag = (
+        False if compile_value is None else root._coerce_bool_tag(compile_value, "ORB_COMPILE")
+    )
     weights_reference = root._resolve_backend_model_reference(
         "ORB", bcar_tags.get("MODEL")
     )

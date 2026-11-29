@@ -38,7 +38,7 @@ is also an error.
 | `BAM` | `bam-torch` / `RACECalculator` | required local checkpoint file: `BAM-MP-core.pkl` or `BAM-MP-DeNS-model.pkl` | none | `MODEL` required, `DEVICE`; DeNS requires the upstream `BAM_DeNS` version (see below) |
 | `NEQUIP` | `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
 | `ALLEGRO` | `allegro` + `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
-| `ORB` | `orb-models` / `ORBCalculator` | optional local weights path plus optional ORB model key | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` |
+| `ORB` | `orb-models` / `ORBCalculator` | optional local weights path plus optional ORB model key | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` (default: off) |
 | `UPET` | `upet` / `UPETCalculator` | required local checkpoint or named model | none | `UPET_VERSION`, `UPET_NON_CONSERVATIVE`, `UPET_NEIGHBORLIST_DEVICE` / `UPET_NL_DEVICE` |
 | `TACE` | `TACE` / `TACEAseCalc` | required local checkpoint or named foundation model | none | `TACE_DTYPE`, `TACE_SPIN_ON`, `TACE_NEIGHBORLIST_BACKEND`, `TACE_FIDELITY_IDX` / `TACE_LEVEL` |
 | `EQUFLASH` | official `equflash` / `GGNN.common.calculator.UCalculator` | required local EquFlash or EquFlashV2 checkpoint file | none | checkpoint architecture is selected by GGNN metadata; `DEVICE=cpu` requests GGNN CPU mode, but checkpoints that depend on CUDA-only operators (including the validated V1 OAM runtime) still require CUDA |

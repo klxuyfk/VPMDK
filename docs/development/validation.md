@@ -278,7 +278,7 @@ Stress was returned as a full 3x3 tensor in both runs.
 | `FLASHTP` | Manual real-backend single point | torch 2.5.1+cu121, sevenn 0.12.1, flashTP_e3nn 0.1.0 | upstream SevenNet `7net-0` | not applicable | passed | `flashTP_e3nn` built from SNU-ARC/flashTP `0fbbbbae1061afc9285092a939d3f9abd851a758` with `CUDA_ARCH_LIST=70` |
 | `NEQUIP` | Manual real-backend single point | torch 2.5.1+cu121, nequip 0.16.2 | local `NequIP-OAM-L-0.1.nequip.pth` | passed | passed | stress returned |
 | `ALLEGRO` | Manual real-backend single point | torch 2.5.1+cu121, allegro 1.1.0 | local `Allegro-OAM-L-0.1.nequip.pth` | passed | passed | stress returned |
-| `ORB` | Manual real-backend single point | torch 2.6.0+cu124, orb-models 0.5.5 | local `orb-v3-conservative-20-omat-20250404.ckpt` | passed | passed | CPU/CUDA numerical values differed strongly; runnable smoke only; numerical parity not asserted |
+| `ORB` | Manual real-backend single point and CPU resident-server regression | torch 2.6.0+cu124, orb-models 0.5.5 | local `orb-v3-conservative-20-omat-20250404.ckpt` | passed with compilation disabled | passed in the original sweep | CPU values were remeasured after the [Inductor issue](../reference/bcar-tags.md#orb) was identified |
 | `UPET` | Manual real-backend single point | torch 2.6.0+cu124, upet 0.1.2 | local `pet-oam-xl-v1.0.0.ckpt` | passed | passed | CUDA uses model on GPU with metatomic/vesin neighbor-list construction forced to CPU by default |
 | `TACE` | Manual real-backend single point | torch 2.6.0+cu124, TACE 0.1.0 | upstream `TACE-v1-OMat24-M` cache | passed | passed | downloaded through TACE foundation model registry |
 | `EQUFLASH` | Official-runtime real-backend single points and five-step MD integration tests | Python 3.12.14, torch 2.9.1+cu126, equflash 0.0.2, fairchem-core 1.3.0 | official EquFlash V1 and EquFlashV2 OAM checkpoints | V2 passed; V1 CUDA-only | passed | the same `GGNN.common.calculator.UCalculator` path selected `EquFlash` for V1 and `EquFlashV2` for V2 on `cuda:0`; V1's validated runtime has no CPU kernel for segmented transpose |
@@ -293,9 +293,10 @@ Stress was returned as a full 3x3 tensor in both runs.
 ### Smoke Result Values
 
 The following values are the direct single-point outputs for the Si2 smoke
-structure.  They are recorded for reproducibility and sanity checking only.
-For `ORB`, the CPU/CUDA values are runnable smoke outputs only; numerical parity
-is not asserted by this sweep.
+structure. They are recorded for reproducibility and sanity checking.
+The ORB CPU entry was remeasured on the same `tests/POSCAR` with one Torch
+thread and compilation disabled. The CUDA values are from
+the original sweep.
 
 | Backend | CPU energy (eV) | CPU max force (eV/A) | CUDA energy (eV) | CUDA max force (eV/A) |
 | --- | ---: | ---: | ---: | ---: |
@@ -313,7 +314,7 @@ is not asserted by this sweep.
 | `FLASHTP` | not applicable | not applicable | -10.8058490753 | 2.249085e-07 |
 | `NEQUIP` | -10.8243139964 | 1.559278e-06 | -10.8243212883 | 1.635439e-06 |
 | `ALLEGRO` | -10.8531294367 | 1.638958e-06 | -10.8531273177 | 1.421421e-06 |
-| `ORB` | -3.0148992538 | 3.144207e-01 | -10.8141174316 | 8.637452e-03 |
+| `ORB` | -10.8141183853 | 8.637053e-03 | -10.8141174316 | 8.637452e-03 |
 | `UPET` | -10.8489933014 | 9.370406e-04 | -10.8489933014 | 9.370324e-04 |
 | `TACE` | -10.8671770096 | 2.143905e-06 | -10.8671779633 | 2.177396e-06 |
 | `FAIRCHEM_V1` | -0.7721433640 | 0.000000e+00 | -0.7721432447 | 0.000000e+00 |
@@ -347,6 +348,11 @@ backend matrix and skips optional backends unless packages, checkpoints, and
 environment variables are available.  The integration tests remain useful for
 workflow-level output checks (`CONTCAR`, `OUTCAR`, `XDATCAR`), while the manual
 sweep above records the wider real-backend compatibility status.
+
+`tests/integration/test_orb.py` checks CPU energies with a reused calculator and
+resident server in two structure orders. Set `VPMDK_ORB_REFERENCE_MODEL` to
+`orb-v3-conservative-20-omat-20250404.ckpt` and `OMP_NUM_THREADS=1` to reproduce
+the single-thread validation. Server cases require POSIX Unix sockets.
 
 `tests/test_consumer_roundtrip.py` is the consumer round-trip net: it runs the
 full `run_workdir` pipeline per run mode in a subprocess with

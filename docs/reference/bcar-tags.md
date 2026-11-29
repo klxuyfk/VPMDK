@@ -146,7 +146,18 @@ molecular crystals, and layered materials) generally need a `*_PLUS_D3` mode.
 
 - `ORB_MODEL`
 - `ORB_PRECISION`
-- `ORB_COMPILE`
+- `ORB_COMPILE` (default: `0`)
+
+With `orb-models 0.5.5` and PyTorch 2.6.0 on CPU, Inductor can produce
+incorrect ORB-v3 energies and forces when it compiles with one Torch thread.
+Its FX graph cache can reuse that compiled graph in processes with other
+thread counts. In VPMDK 0.5.1, set `ORB_COMPILE=false` in BCAR as a workaround.
+For a resident server on 0.5.1, set it in the startup BCAR and restart the server.
+
+VPMDK 0.6.0 uses the same default for local runs and resident servers. Set
+`ORB_COMPILE=1` in the startup BCAR to opt in on a resident server. Before
+using compilation, compare energies and forces against `ORB_COMPILE=false`
+on the intended model and runtime.
 
 ### Eqnorm
 
