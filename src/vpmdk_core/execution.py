@@ -204,8 +204,9 @@ def execute_relaxation(
         else None
     )
     scalar_pressure_kwarg = scalar_pressure if scalar_pressure is not None else 0.0
+    isif = config.effective_isif
     builder, freeze_required = root._make_relaxation_builder(
-        config.effective_isif,
+        isif,
         scalar_pressure,
         scalar_pressure_kwarg,
     )
@@ -236,7 +237,11 @@ def execute_relaxation(
         if config.energy_tolerance is None:
             converged = bool(dyn.run(fmax=config.fmax, steps=config.steps))
         else:
-            monitor = root._EnergyConvergenceMonitor(atoms, config.energy_tolerance)
+            monitor = root._EnergyConvergenceMonitor(
+                atoms,
+                config.energy_tolerance,
+                pressure_kbar=config.pressure_kbar if isif in (3, 6, 7, 8) else None,
+            )
             # ASE's Optimizer.irun signature is `irun(self, fmax=0.05, steps=...)`
             # and its FIRST statement is `self.fmax = fmax`, so assigning dyn.fmax
             # beforehand is dead: every yielded force_converged flag was evaluated

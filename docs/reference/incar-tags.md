@@ -75,7 +75,7 @@ several tags on one line separated by `;`, and values continued with a trailing
 | `IBRION` | Run mode selector | `<0` single point, `0` MD, `5`/`6` finite-difference force constants, `7`/`8` force-constants compatibility output, other `>0` relaxation (`44` is rejected as unsupported); when omitted with `NSW>1`, VPMDK runs a single point and warns — real VASP would default to `0` (MD) |
 | `EDIFFG` | Relaxation stop criterion | `<0` force threshold, `>0` energy threshold |
 | `ISIF` | Cell/stress mode | normalized to VPMDK-supported modes |
-| `PSTRESS` | External scalar pressure in kBar | only used when cell degrees of freedom are active; following VASP's Pulay-stress definition, all reported stress output subtracts `PSTRESS` from the diagonal, `external pressure` reads ~0 for a cell equilibrated at the target, and the OUTCAR `Pullay stress` field echoes the applied value |
+| `PSTRESS` | External scalar pressure in kBar | affects relaxation when the cell volume can change. See [pressure and energy output](#pressure-and-energy-output). |
 | `TEBEG` | Initial MD temperature | `300.0` |
 | `TEEND` | Final MD temperature | defaults to `TEBEG` |
 | `POTIM` | MD time step in fs, or finite-difference displacement in Angstrom for `IBRION=5`/`6` | `2.0`, except `0.015` for `IBRION=5`/`6` when omitted. As a displacement it must be at least `1e-6` Angstrom: smaller values underflow the double-precision positions and would produce an all-zero or noise-dominated Hessian |
@@ -98,6 +98,19 @@ several tags on one line separated by `;`, and values continued with a trailing
 
 For the `IBRION=5`/`6`/`7`/`8` force-constants compatibility path, see
 [VASP Force-Constants Compatibility](../development/force-constants.md).
+
+### Pressure and Energy Output
+
+For a nonzero `PSTRESS`, the OUTCAR `external pressure` is the mean of the
+diagonal stress in kBar minus the applied pressure. The `Pullay stress` field
+reports the applied pressure. The OUTCAR `Total` and `in kB` rows and the
+`vasprun.xml` stress tensor retain the calculated stress.
+
+OUTCAR reports both the model energy as `free energy TOTEN` and the
+enthalpy as `enthalpy is TOTEN`. The ionic `F=` and `E0=` on stdout and in
+OSZICAR, and the corresponding `vasprun.xml` calculation energies, include the
+pressure term `PSTRESS * V`. In fixed-cell MD, that term also contributes to
+the extended energy `E=` and `ETOTAL`.
 
 ## ISIF Mapping
 
@@ -130,8 +143,10 @@ Stress output semantics are slightly different from relaxation behavior:
 
 Rules:
 
-- `EDIFFG > 0`: use energy convergence, and set `force_limit` negative to keep
-  ASE from terminating on force first
+- `EDIFFG > 0`: use the change in ionic energy between steps, and set
+  `force_limit` negative to keep ASE from terminating on force first.
+  With nonzero `PSTRESS` and a variable cell volume (`ISIF=3/6/7/8`), use
+  the enthalpy `E + PSTRESS * V` reported in OSZICAR.
 - `EDIFFG < 0`: use `abs(EDIFFG)` as the force threshold
 - `EDIFFG = 0`: fallback force threshold `0.05`
 

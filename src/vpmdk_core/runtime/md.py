@@ -416,7 +416,7 @@ def _select_md_dynamics(
             timestep_ase,
             temperature_K=initial_temperature,
             andersen_prob=andersen_prob,
-            logfile="OUTCAR",
+            logfile=None,
         )
 
         return dyn, make_update(dyn)
@@ -486,7 +486,7 @@ def _select_md_dynamics(
             temperature_K=initial_temperature,
             tdamp=tdamp_fs * root.units.fs,
             tchain=chain_length,
-            logfile="OUTCAR",
+            logfile=None,
         )
 
         return dyn, make_nose_hoover_chain_update(dyn)
@@ -540,7 +540,7 @@ def _select_md_dynamics(
             timestep_ase,
             temperature_K=initial_temperature,
             friction=friction,
-            logfile="OUTCAR",
+            logfile=None,
         )
 
         return dyn, make_update(dyn)
@@ -575,12 +575,12 @@ def _select_md_dynamics(
             timestep_ase,
             temperature_K=initial_temperature,
             taut=float(taut) * root.units.fs,
-            logfile="OUTCAR",
+            logfile=None,
         )
 
         return dyn, make_update(dyn, allow_attribute_update=True)
 
-    dyn = root.VelocityVerlet(atoms, timestep_ase, logfile="OUTCAR")
+    dyn = root.VelocityVerlet(atoms, timestep_ase, logfile=None)
     return dyn, default_update
 
 

@@ -41,9 +41,9 @@ Behavior:
 - `POTCAR` is optional. It helps species labeling and also affects some
   VASP-compatibility output details such as the `TITEL` lines written into
   `OUTCAR`.
-- `KPOINTS`, `WAVECAR`, and existing `CHGCAR` are ignored for the actual ML
-  calculation. `KPOINTS` is used only for limited compatibility metadata; the
-  generated `vasprun.xml` still writes a simplified Gamma-only k-point section.
+- `KPOINTS`, `WAVECAR`, and existing `CHGCAR` are ignored for the ML
+  calculation. OUTCAR and `vasprun.xml` write a Gamma-only k-point table for
+  compatibility.
 
 ## Parsing Rules
 
@@ -129,8 +129,12 @@ Implementation details, formulas, and compatibility limits are documented in
 
 ## Relaxations
 
-Relaxation mode uses ASE `BFGS` under the hood, with VASP-like `ISIF` semantics
-mapped onto ASE filters:
+Relaxation records the initial structure and then up to `NSW` optimizer
+moves. A run that exhausts its move budget can therefore write `NSW + 1`
+ionic records.
+
+Relaxation mode uses ASE `BFGS` with VASP-like `ISIF` semantics mapped onto
+ASE filters.
 
 - `ISIF=2`: ions only
 - `ISIF=3`: ions + full cell
@@ -145,7 +149,9 @@ mapped onto ASE filters:
 `EDIFFG` keeps VASP sign semantics:
 
 - `EDIFFG < 0`: force convergence threshold `abs(EDIFFG)` in eV/Ang
-- `EDIFFG > 0`: energy convergence threshold `|delta E| <= EDIFFG`
+- `EDIFFG > 0`: converge when the absolute change in ionic energy is at most
+  `EDIFFG`. For variable-volume relaxation under pressure, the ionic energy
+  is the enthalpy `E + PSTRESS * V` reported in OSZICAR.
 - `EDIFFG = 0`: fallback force threshold `0.05`
 
 Optional relaxation outputs:
@@ -177,6 +183,10 @@ MD mode uses ASE molecular-dynamics drivers, selected by `MDALGO`:
 
 Additional behavior:
 
+- The initial momenta are sampled from a Maxwell–Boltzmann distribution at
+  `TEBEG`. The instantaneous kinetic temperature can differ from that target.
+  Reported temperatures use ASE's degrees-of-freedom count, which is typically
+  `3N` for unconstrained atoms.
 - `TEEND` enables linear temperature ramping from `TEBEG`, including
   Nose-Hoover chain runs when the installed ASE exposes compatible thermostat
   state. The ramp moves the **thermostat's target**, so the trajectory keeps the

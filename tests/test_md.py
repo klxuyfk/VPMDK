@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1475,3 +1477,57 @@ def test_md_divergence_guard_bounds_a_single_axis_divergence(tmp_path, monkeypat
             timestep=1.0e6,
             mdalgo=0,
         )
+
+
+def test_python_api_md_does_not_write_outcar_into_cwd(tmp_path, monkeypatch):
+    # The ASE integrators were built with logfile="OUTCAR": vpmdk.md() created
+    # ./OUTCAR (MDLogger text) despite the README promise that the Python API
+    # writes no VASP files, and a CLI MD run interleaved MDLogger lines into
+    # the VASP-style OUTCAR.
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+
+    monkeypatch.chdir(tmp_path)
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    vpmdk.md(atoms, calculator=EMT(), temperature=300, steps=2)
+    assert not (tmp_path / "OUTCAR").exists()
+    (tmp_path / "OUTCAR").write_text("existing calculation\n")
+    vpmdk.md(atoms, calculator=EMT(), temperature=300, steps=2)
+    assert (tmp_path / "OUTCAR").read_text() == "existing calculation\n"
+
+
+def test_md_pstress_reports_enthalpy_and_extended_energy(tmp_path, monkeypatch, capsys):
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+    from ase.io import read
+
+    monkeypatch.chdir(tmp_path)
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    pv_term = 100 * vpmdk.KBAR_TO_EV_PER_A3 * atoms.get_volume()
+    vpmdk.run_md(atoms, EMT(), steps=2, temperature=300, timestep=1, mdalgo=0,
+                 isif=2, pstress=100)
+
+    outcar = (tmp_path / "OUTCAR").read_text()
+    assert outcar.splitlines()[0].endswith("(PSTRESS: VASP convention)")
+    totals = re.findall(r"ETOTAL\s*=\s*([-+.\dE]+)", outcar)
+    enthalpies = re.findall(r"enthalpy is\s+TOTEN\s*=\s*([-+.\dE]+)", outcar)
+    frames = read("OUTCAR", index=":", format="vasp-out")
+    xml_rows = ET.parse("vasprun.xml").findall("./calculation/energy")
+    oszicar_rows = (tmp_path / "OSZICAR").read_text().splitlines()
+    progress_rows = [line for line in capsys.readouterr().out.splitlines() if " F=" in line]
+    assert [re.sub(r"\s+", "", line) for line in progress_rows] == [
+        re.sub(r"\s+", "", line) for line in oszicar_rows
+    ]
+    assert len(frames) == len(oszicar_rows) == len(xml_rows) == len(enthalpies) == 2
+    for frame, xml, oszicar, total, enthalpy in zip(
+        frames, xml_rows, oszicar_rows, totals, enthalpies, strict=True
+    ):
+        fields = {key: float(value) for key, value in re.findall(r"(\w+)=\s*([-+.\dE]+)", oszicar)}
+        expected = frame.get_potential_energy() + pv_term
+        assert fields["F"] == fields["E0"] == pytest.approx(expected, abs=1e-6)
+        assert float(enthalpy) == pytest.approx(expected, abs=1e-6)
+        assert float(xml.findtext("i[@name='e_fr_energy']")) == pytest.approx(expected, abs=1e-6)
+        expected_total = expected + fields["EK"] + fields["SP"] + fields["SK"]
+        assert fields["E"] == pytest.approx(expected_total, abs=1e-6)
+        assert float(total) == pytest.approx(expected_total, abs=1e-6)
+        assert float(xml.findtext("i[@name='total']")) == pytest.approx(expected_total, abs=1e-6)

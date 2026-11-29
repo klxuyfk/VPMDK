@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Iterable
 
+from .io.vasp_compat import _pressure_volume_energy
 from .models import CalculationResult, RunContext, RunStep
 
 
@@ -67,25 +68,30 @@ class PrintProgressObserver(RunObserver):
 
     def on_step(self, atoms, step: RunStep, context: RunContext) -> None:
         root = _root()
-        if context.mode == "md":
-            if not step.advanced:
-                return
+        is_md = context.mode == "md"
+        if is_md and not step.advanced:
+            return
+        config = context.vasp_compat
+        pressure = config.pstress_kbar if config is not None and config.enabled else None
+        pv_term = _pressure_volume_energy(atoms, pressure)
+        enthalpy = step.potential_energy + pv_term
+        if is_md:
             print(
                 f"{step.index:7d} T={step.temperature:7.1f} "
-                f"E= {root._format_energy_value(step.total_energy)} "
-                f"F= {root._format_energy_value(step.potential_energy)} "
-                f"E0= {root._format_energy_value(step.potential_energy)}  "
+                f"E= {root._format_energy_value(step.total_energy + pv_term)} "
+                f"F= {root._format_energy_value(enthalpy)} "
+                f"E0= {root._format_energy_value(enthalpy)}  "
                 f"EK= {root._format_energy_value(step.kinetic_energy)} "
                 f"SP= {root._format_energy_value(step.thermostat_potential)} "
                 f"SK= {root._format_energy_value(step.thermostat_kinetic)}"
             )
             return
 
-        delta = 0.0 if self._previous_energy is None else step.potential_energy - self._previous_energy
-        self._previous_energy = step.potential_energy
+        delta = 0.0 if self._previous_energy is None else enthalpy - self._previous_energy
+        self._previous_energy = enthalpy
         print(
-            f"{step.index:4d} F= {root._format_energy_value(step.potential_energy)} "
-            f"E0= {root._format_energy_value(step.potential_energy)}  "
+            f"{step.index:4d} F= {root._format_energy_value(enthalpy)} "
+            f"E0= {root._format_energy_value(enthalpy)}  "
             f"d E ={root._format_energy_value(delta)}"
         )
 

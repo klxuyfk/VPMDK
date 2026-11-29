@@ -213,6 +213,13 @@ except ImportError:
     from ase.constraints import FixAtoms
     from ase.filters import StrainFilter, UnitCellFilter  # type: ignore
 
+try:
+    # Exact volume conservation for ISIF=4/5 (deformation gradient exp(traceless));
+    # UnitCellFilter's constant_volume is only first-order (~0.1 % drift).
+    from ase.filters import FrechetCellFilter
+except ImportError:  # pragma: no cover - ASE < 3.23
+    FrechetCellFilter = None  # type: ignore
+
 # The minimum-image helper ASE's own NEB uses for its tangent
 # (ase.mep.neb.Spring._find_mic), needed so VPMDK's reported NEB tangent
 # describes the same band the optimizer relaxed.
@@ -606,7 +613,6 @@ from .io.vasp_compat import (
     _matrix_to_nested_list,
     _mass_normalized_hessian,
     _pseudo_scf_settings_from_incar,
-    _read_non_comment_lines,
     _record_vasp_compat_step,
     _atoms_with_writable_selective_dynamics,
     _resolve_pseudo_scf_settings,

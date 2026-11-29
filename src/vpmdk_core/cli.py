@@ -395,7 +395,6 @@ def run_workdir(
     poscar_path = os.path.join(workdir, "POSCAR")
     incar_path = os.path.join(workdir, "INCAR")
     potcar_path = os.path.join(workdir, "POTCAR")
-    kpoints_path = os.path.join(workdir, "KPOINTS")
     bcar_path = os.path.join(workdir, "BCAR")
 
     root = _root()
@@ -465,7 +464,6 @@ def run_workdir(
     input_paths = root._VaspInputPaths(
         incar_path=os.path.abspath(incar_path),
         potcar_path=os.path.abspath(potcar_path),
-        kpoints_path=os.path.abspath(kpoints_path),
     )
 
     previous_charge_base_dir = os.environ.get(root._CHARGE_ENV_BASE_DIR_VAR)

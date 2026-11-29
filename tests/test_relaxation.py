@@ -605,6 +605,7 @@ def test_relaxation_isif4_uses_constant_volume_filter(tmp_path: Path, load_atoms
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(vpmdk, "UnitCellFilter", lambda atoms, **kw: DummyUnitCellFilter(atoms, **kw))
+    monkeypatch.setattr(vpmdk, "FrechetCellFilter", lambda atoms, **kw: DummyUnitCellFilter(atoms, **kw))
     monkeypatch.setattr(vpmdk, "BFGS", DummyBFGS)
     monkeypatch.setattr(vpmdk, "write", lambda *a, **k: None)
     try:
@@ -653,6 +654,7 @@ def test_relaxation_isif5_freezes_ions_constant_volume(tmp_path: Path, load_atom
     monkeypatch = pytest.MonkeyPatch()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(vpmdk, "UnitCellFilter", lambda atoms, **kw: DummyUnitCellFilter(atoms, **kw))
+    monkeypatch.setattr(vpmdk, "FrechetCellFilter", lambda atoms, **kw: DummyUnitCellFilter(atoms, **kw))
     monkeypatch.setattr(vpmdk, "BFGS", DummyBFGS)
     monkeypatch.setattr(vpmdk, "write", lambda *a, **k: None)
     try:
@@ -874,6 +876,30 @@ def test_relaxation_stops_when_energy_change_below_tolerance(
 
     assert instance is not None
     assert instance.nsteps == 3
+
+
+def test_positive_ediffg_uses_oszicar_enthalpy_under_pressure(tmp_path: Path):
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+    from ase.io import read, write
+
+    tolerance = 0.02
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    write(tmp_path / "POSCAR", atoms, format="vasp", direct=True)
+    (tmp_path / "INCAR").write_text(
+        f"IBRION=2\nISIF=3\nNSW=20\nPSTRESS=100\nEDIFFG={tolerance}\n"
+    )
+
+    vpmdk.run_workdir(str(tmp_path), calculator=EMT())
+
+    initial, first_move = read(tmp_path / "OUTCAR", index=":2", format="vasp-out")
+    bare_delta = first_move.get_potential_energy() - initial.get_potential_energy()
+    oszicar = (tmp_path / "OSZICAR").read_text()
+    deltas = [float(value) for value in re.findall(r"d E =\s*([-+.\dE]+)", oszicar)]
+    assert abs(bare_delta) <= tolerance < abs(deltas[1])
+    assert 2 < len(deltas) < 21
+    assert all(abs(delta) > tolerance for delta in deltas[1:-1])
+    assert abs(deltas[-1]) <= tolerance
 
 
 def test_stress_output_uses_vasps_sign_and_units(tmp_path: Path, load_atoms):
@@ -1126,22 +1152,25 @@ def test_pstress_output_reports_corrected_pressure_and_pullay_stress(
         line for line in outcar.splitlines() if "external pressure" in line
     )
     # Internal stress balances the applied PSTRESS: corrected pressure ~ 0,
-    # Pullay field echoes the applied 500.
+    # Pullay field echoes the applied 500 (VASP force.F FORMAT 7262).
     assert float(pressure_line.split()[3]) == pytest.approx(0.0, abs=0.01)
     assert float(pressure_line.split()[-2]) == pytest.approx(500.0, abs=0.01)
+    # ... but the 'in kB' row is the RAW tensor (VASP prints TSIF*FAKT
+    # without PSTRESS), so a compressed cell balancing 500 kB reads +500.
     kbar_line = next(line for line in outcar.splitlines() if line.startswith("  in kB"))
     assert [float(value) for value in kbar_line.split()[2:5]] == pytest.approx(
-        [0.0] * 3, abs=0.01
+        [pstress_kbar] * 3, abs=0.01
     )
+    assert "enthalpy is  TOTEN" in outcar
 
-    # The vasprun stress varray is the same corrected tensor.
+    # The vasprun stress varray is the same raw tensor (main.F XML_STRESS).
     import xml.etree.ElementTree as ET
 
     tree = ET.parse(tmp_path / "vasprun.xml")
     stress_rows = tree.findall(".//varray[@name='stress']/v")
     assert stress_rows
     diagonal = [float(row.text.split()[index]) for index, row in enumerate(stress_rows[-3:])]
-    assert diagonal == pytest.approx([0.0] * 3, abs=0.01)
+    assert diagonal == pytest.approx([pstress_kbar] * 3, abs=0.01)
 
 
 def test_vasprun_echoes_the_requested_nsw_not_the_step_count(
@@ -1245,9 +1274,14 @@ def test_pstress_vasprun_energy_carries_pv_term_and_declares_pstress(
     # PSTRESS is declared in BOTH blocks (ASE reads parameters, lowercased).
     assert tree.find(".//incar/i[@name='PSTRESS']") is not None
     assert tree.find(".//parameters//i[@name='PSTRESS']") is not None
-    # OSZICAR keeps the plain E, like real VASP.
+    # OSZICAR F=/E0= are the ENTHALPY in real VASP (TOTEN after main.F adds
+    # PSTRESS*V; VASP 6.6.1 testsuite ML_C_ISTART2 OSZICAR.ref == OUTCAR
+    # 'enthalpy is' line). USPEX reads this field as the enthalpy.
+    import re
+
     oszicar = (tmp_path / "OSZICAR").read_text()
-    assert "E0=  -.12500000E+01" in oszicar
+    e0 = float(re.findall(r"E0=\s*([-+.\dE]+)", oszicar)[-1])
+    assert e0 == pytest.approx(energy_ev + pv_term, abs=1e-6)
 
 
 def test_pstress_vasprun_ase_readback_recovers_plain_energy(
@@ -1273,7 +1307,7 @@ def test_neb_vasprun_readback_undoes_pstress_transformations(tmp_path: Path):
     energy_ev = -10.0
     pv = pstress_kbar * vpmdk.KBAR_TO_EV_PER_A3 * volume
     raw_sigma = -0.02  # ASE-signed eV/A^3
-    file_kbar = -raw_sigma / vpmdk.KBAR_TO_EV_PER_A3 - pstress_kbar
+    file_kbar = -raw_sigma / vpmdk.KBAR_TO_EV_PER_A3  # raw tensor, as VASP writes
 
     path = tmp_path / "vasprun.xml"
     path.write_text(
@@ -1373,6 +1407,30 @@ def test_pstress_correction_applies_to_single_point_and_md_too(
     line = pressure_line(md_dir)
     assert float(line[3]) == pytest.approx(0.0, abs=0.01)
     assert float(line[-2]) == pytest.approx(500.0, abs=0.01)
+
+
+@pytest.mark.parametrize("mode", ["single-point", "relaxation"])
+def test_pstress_stdout_matches_oszicar(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+    from ase.io import read
+
+    monkeypatch.chdir(tmp_path)
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    if mode == "single-point":
+        vpmdk.run_single_point(atoms, EMT(), isif=3, pstress=100.0)
+    else:
+        vpmdk.run_relaxation(atoms, EMT(), steps=2, fmax=0.001, isif=3, pstress=100.0)
+        frames = read("OUTCAR", index=":", format="vasp-out")
+        assert abs(frames[-1].get_volume() - frames[0].get_volume()) > 1e-4
+
+    oszicar_rows = (tmp_path / "OSZICAR").read_text().splitlines()
+    progress_rows = [line for line in capsys.readouterr().out.splitlines() if " F=" in line]
+    assert [re.sub(r"\s+", "", line) for line in progress_rows] == [
+        re.sub(r"\s+", "", line) for line in oszicar_rows
+    ]
 
 
 def test_write_vasp_structure_rejects_directory_target_as_isadirectoryerror(tmp_path: Path, load_atoms):
@@ -1489,3 +1547,74 @@ def test_write_vasp_structure_leaves_other_constraints_and_atoms_alone(tmp_path:
     plain = Atoms("Cu1", scaled_positions=[(0.0, 0.0, 0.0)], cell=[3.6, 3.6, 3.6], pbc=True)
     plain.set_constraint(FixAtoms(indices=[0]))
     assert vpmdk._atoms_with_writable_selective_dynamics(plain) is plain
+
+
+@pytest.mark.parametrize("isif", [4, 5])
+def test_constant_volume_isif_keeps_the_volume_exactly(tmp_path: Path, isif: int):
+    # VASP's ISIF=4/5 are constant-volume modes; UnitCellFilter(constant_volume)
+    # drifted dV/V ~ -9e-4 on this strained Cu cell.
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+
+    atoms = bulk("Cu", "fcc", a=3.50, cubic=True)
+    cell = atoms.cell.array.copy()
+    cell[0, 1] += 0.15
+    cell[2, 2] *= 1.04
+    atoms.set_cell(cell, scale_atoms=True)
+    atoms.rattle(0.04, seed=7)
+    v0 = atoms.get_volume()
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.chdir(tmp_path)
+    try:
+        vpmdk.run_relaxation(atoms, EMT(), steps=80, fmax=0.005, isif=isif)
+    finally:
+        monkeypatch.undo()
+    assert abs(atoms.get_volume() / v0 - 1.0) < 1e-8
+
+
+@pytest.mark.parametrize("titles", ["Cl Na Na", "Na Cl Na", "Na"])
+def test_outcar_species_match_the_calculated_structure(tmp_path: Path, monkeypatch, titles):
+    from ase import Atoms
+    from ase.calculators.lj import LennardJones
+    from ase.io import read
+
+    monkeypatch.chdir(tmp_path)
+    atoms = Atoms("NaClNa", positions=[(0, 0, 0), (2, 0, 0), (4, 0, 0)], cell=[7, 7, 7], pbc=True)
+    (tmp_path / "POTCAR").write_text(
+        "".join(f"   TITEL = PAW_PBE {symbol}\n" for symbol in titles.split())
+    )
+    vpmdk.run_single_point(atoms, LennardJones(), isif=2)
+
+    result = read(tmp_path / "OUTCAR", format="vasp-out")
+    assert result.get_chemical_symbols() == atoms.get_chemical_symbols()
+
+
+@pytest.mark.parametrize("title", ["PAW_PBE H1.25 07Sep2000", "H 1/r potential"])
+def test_outcar_preserves_hydrogen_potcar_title(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, title: str,
+) -> None:
+    from ase import Atoms
+    from ase.calculators.lj import LennardJones
+    from ase.io import read
+
+    monkeypatch.chdir(tmp_path)
+    atoms = Atoms("H2", positions=[(0, 0, 0), (2, 0, 0)], cell=[7, 7, 7], pbc=True)
+    (tmp_path / "POTCAR").write_text(f"   TITEL = {title}\n")
+    vpmdk.run_single_point(atoms, LennardJones(), isif=2)
+
+    outcar = tmp_path / "OUTCAR"
+    assert outcar.read_text().count(f" POTCAR:    {title}\n") == 2
+    assert read(outcar, format="vasp-out").get_chemical_symbols() == ["H", "H"]
+
+
+def test_outcar_preserves_numeric_incar_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_atoms,
+) -> None:
+    from ase.calculators.lj import LennardJones
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "INCAR").write_text("POTIM = \\\n  0.5\n")
+    vpmdk.run_single_point(load_atoms(), LennardJones(), isif=2)
+
+    outcar_header = (tmp_path / "OUTCAR").read_text().split("Ionic step", 1)[0]
+    assert "   POTIM = 0.5\n" in outcar_header
