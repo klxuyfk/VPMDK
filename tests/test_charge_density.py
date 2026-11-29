@@ -420,6 +420,10 @@ def test_write_chgcar_roundtrips_density(tmp_path: Path, load_atoms):
 
 def test_write_chgcar_uses_bader_compatible_header_precision(tmp_path: Path, load_atoms):
     atoms = load_atoms()
+    atoms.pbc = [True, True, False]
+    coordinates = np.array([[1024.125, -10.25, -0.875]] * len(atoms))
+    atoms.set_scaled_positions(coordinates)
+    expected = np.array([[0.125, 0.75, -0.875]] * len(atoms))
     density = np.ones((2, 2, 2), dtype=float)
     path = tmp_path / "CHGCAR"
 
@@ -432,6 +436,75 @@ def test_write_chgcar_uses_bader_compatible_header_precision(tmp_path: Path, loa
     assert np.allclose(cell, atoms.cell.array)
     assert lines[5].split() == [atoms[0].symbol]
     assert lines[6].split() == [str(len(atoms))]
+    for line, expected_position in zip(lines[8:8 + len(atoms)], expected, strict=True):
+        assert len(line) == 30
+        values = [float(line[offset:offset + 10]) for offset in (0, 10, 20)]
+        assert values == pytest.approx(expected_position)
+    reread = VaspChargeDensity(str(path))
+    assert reread.atoms[-1].get_scaled_positions(wrap=False) == pytest.approx(expected)
+    assert reread.chg[-1] == pytest.approx(density)
+    assert atoms.get_scaled_positions(wrap=False) == pytest.approx(coordinates)
+
+
+def test_write_chgcar_accepts_full_width_first_coordinate(tmp_path: Path, load_atoms):
+    atoms = load_atoms()
+    atoms.pbc = [False, True, True]
+    coordinates = [[-10.25, 0.125, 0.875]] * len(atoms)
+    atoms.set_scaled_positions(coordinates)
+    path = tmp_path / "CHGCAR"
+
+    vasp_compat.write_chgcar(path, atoms, np.ones((2, 2, 2)))
+
+    assert path.read_text().splitlines()[8] == "-10.250000  0.125000  0.875000"
+    reread = VaspChargeDensity(str(path))
+    assert reread.atoms[-1].get_scaled_positions(wrap=False) == pytest.approx(
+        np.array(coordinates)
+    )
+
+
+@pytest.mark.parametrize(
+    ("axis", "coordinate", "field"),
+    [(0, 1000.0, "1000.00000"), (1, -10.25, " -10.25000"), (2, -1000000.0, " -1000000.")],
+)
+def test_write_chgcar_shortens_exact_decimals_to_fit(
+    tmp_path: Path, load_atoms, axis: int, coordinate: float, field: str,
+) -> None:
+    atoms = load_atoms()
+    atoms.pbc[axis] = False
+    position = [0.125, 0.5, 0.875]
+    position[axis] = coordinate
+    coordinates = np.array([position] * len(atoms))
+    atoms.set_scaled_positions(coordinates)
+    path = tmp_path / "CHGCAR"
+
+    vasp_compat.write_chgcar(path, atoms, np.ones((2, 2, 2)))
+
+    row = path.read_text().splitlines()[8]
+    assert len(row) == 30
+    assert row[axis * 10 : (axis + 1) * 10] == field
+    reread = VaspChargeDensity(str(path))
+    assert reread.atoms[-1].get_scaled_positions(wrap=False) == pytest.approx(coordinates)
+
+
+@pytest.mark.parametrize(
+    ("axis", "coordinate"), [(0, 1000.123456), (1, -10.250001), (2, 100.123456)],
+)
+def test_write_chgcar_rejects_unrepresentable_nonperiodic_coordinates(
+    tmp_path: Path, load_atoms, axis: int, coordinate: float,
+):
+    atoms = load_atoms()
+    atoms.pbc = True
+    atoms.pbc[axis] = False
+    position = [0.125, 0.5, 0.875]
+    position[axis] = coordinate
+    atoms.set_scaled_positions([position] * len(atoms))
+    path = tmp_path / "CHGCAR"
+    path.write_text("previous output\n")
+
+    with pytest.raises(ValueError, match="atom 1.*fixed-width"):
+        vasp_compat.write_chgcar(path, atoms, np.ones((2, 2, 2)))
+
+    assert path.read_text() == "previous output\n"
 
 
 def test_public_predict_charge_density_uses_backend_runner(
