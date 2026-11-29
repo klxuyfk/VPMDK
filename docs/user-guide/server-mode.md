@@ -208,7 +208,7 @@ done
 vpmdk stop --socket "$socket"
 ```
 
-The bundled [server batch example](../../examples/server_batch/README.md)
+The bundled [server batch example](https://github.com/klxuyfk/VPMDK/blob/main/examples/server_batch/README.md)
 provides a reusable shell script.
 
 ## Exit Codes

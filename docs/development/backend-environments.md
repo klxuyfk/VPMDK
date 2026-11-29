@@ -398,7 +398,7 @@ nvalchemi-toolkit-ops to 0.4.1, warp-lang to 1.13.0, and
 TorchSim (`torch-sim-atomistic`) to 0.6.1. Direct `.pth` inference needs no AOTI export. Optional `.pt2` export requires
 the target GPU, a matching `nvcc` toolkit and a C++ compiler.
 Export was tested with CUDA toolkit 12.6.20.
-See the [example export command](../../examples/mace_soyo_aoti/README.md).
+See the [example export command](https://github.com/klxuyfk/VPMDK/blob/main/examples/mace_soyo_aoti/README.md).
 
 ```bash
 OMP_NUM_THREADS=2 VPMDK_TEST_REAL_PYMATGEN=1 \

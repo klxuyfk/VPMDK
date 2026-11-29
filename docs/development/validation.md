@@ -97,8 +97,8 @@ standard-profile AOTI run. CPU inference is unsupported; these results do
 not cover other checkpoints, GPUs or runtime versions.
 
 Reproduction commands are in the [environment recipe](backend-environments.md#mace-soyo)
-and [AOTI example](../../examples/mace_soyo_aoti/README.md). The optional
-[`test_mace_soyo.py`](../../tests/integration/test_mace_soyo.py) suite uses
+and [AOTI example](https://github.com/klxuyfk/VPMDK/blob/main/examples/mace_soyo_aoti/README.md). The optional
+[`test_mace_soyo.py`](https://github.com/klxuyfk/VPMDK/blob/main/tests/integration/test_mace_soyo.py) suite uses
 `VPMDK_MACE_SOYO_MODEL`; compiled comparisons additionally require
 `VPMDK_REQUIRE_MACE_SOYO_AOTI=1` and the original weights in
 `VPMDK_MACE_SOYO_REFERENCE_MODEL`.

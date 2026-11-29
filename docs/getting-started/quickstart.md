@@ -180,7 +180,7 @@ timeout, cleanup, and security contracts.
 
 ## 9. Use the Bundled Examples
 
-Runnable examples live under [`examples/`](../../examples/README.md):
+Runnable examples live under [`examples/`](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md):
 
 - `relax_chgnet`
 - `md_mace`

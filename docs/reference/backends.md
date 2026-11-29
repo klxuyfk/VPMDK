@@ -380,7 +380,7 @@ checks native kernels and publishes the package and a JSON provenance report
 only after the upstream numerical verification succeeds.
 The package fixes its cutoff, precision, ABI and method at export time;
 `MACE_SOYO_CUEQ_METHOD=naive` is rejected for `.pt2` because runtime selection
-cannot change compiled operations. The [AOTI example](../../examples/mace_soyo_aoti/README.md)
+cannot change compiled operations. The [AOTI example](https://github.com/klxuyfk/VPMDK/blob/main/examples/mace_soyo_aoti/README.md)
 shows direct evaluation, export and compiled inference. Compiled-versus-eager
 integration checks are included. The experimental SM 7.0 environment and its
 numerical checks are documented in the
@@ -395,7 +395,7 @@ training and spin prediction are not exposed. For periodic stress, use fully
 periodic structures; nonperiodic stress follows the upstream placeholder
 convention.
 
-See the [AOTI workflow example](../../examples/mace_soyo_aoti/README.md),
+See the [AOTI workflow example](https://github.com/klxuyfk/VPMDK/blob/main/examples/mace_soyo_aoti/README.md),
 [environment recipe](../development/backend-environments.md#mace-soyo), and
 [validation record](../development/validation.md#2026-11-06-mace-soyo-validation).
 
