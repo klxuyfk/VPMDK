@@ -948,7 +948,29 @@ def test_nose_hoover_thermostat_energy_matches_ase(
     assert potential + kinetic == pytest.approx(
         dyn._thermostat.get_thermostat_energy(), abs=1e-12
     )
-    assert kinetic >= 0.0  # the chain's kinetic term is a sum of squares
+    assert kinetic > 0.0
+
+
+@pytest.mark.parametrize(
+    ("degrees_of_freedom", "ndof"),
+    [({"_ndof": 7}, 7), ({"_num_atoms_global": 3}, 9)],
+)
+def test_nose_hoover_chain_reports_potential_and_kinetic_separately(
+    degrees_of_freedom: dict[str, int], ndof: int,
+):
+    potential = 0.5 * (ndof * 0.2 - 0.1)
+    kinetic = 0.5 * (2.0**2 / 2.0 + 1.0**2 / 4.0)
+    thermostat = SimpleNamespace(
+        **degrees_of_freedom,
+        _eta=[0.2, -0.1],
+        _p_eta=[2.0, 1.0],
+        _Q=[2.0, 4.0],
+        _kT=0.5,
+        get_thermostat_energy=lambda: potential + kinetic,
+    )
+    dyn = SimpleNamespace(_thermostat=thermostat)
+
+    assert vpmdk._thermostat_energy_terms(dyn) == pytest.approx((potential, kinetic))
 
 
 @pytest.mark.parametrize(

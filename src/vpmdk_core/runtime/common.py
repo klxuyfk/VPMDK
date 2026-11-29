@@ -31,6 +31,14 @@ def _calculator_candidates(calculator: Any) -> list[Any]:
     return candidates
 
 
+def _nose_hoover_chain_degrees_of_freedom(thermostat: Any) -> float:
+    """Read the degrees of freedom from the current or legacy ASE layout."""
+
+    if hasattr(thermostat, "_ndof"):
+        return float(thermostat._ndof)
+    return 3.0 * float(thermostat._num_atoms_global)
+
+
 def _thermostat_energy_terms(dyn) -> tuple[float, float]:
     """Return the thermostat's (potential, kinetic) energy in eV.
 
@@ -76,14 +84,14 @@ def _thermostat_energy_terms(dyn) -> tuple[float, float]:
         try:
             # ase.md.nose_hoover_chain.NoseHooverChainThermostat.get_thermostat_energy
             # is exactly this sum, and its two halves ARE VASP's SP and SK:
-            #   SP = 3 N kT eta[0] + kT * sum(eta[1:])   (chain "position" term)
-            #   SK = sum(p_eta**2 / (2 Q))               (chain kinetic term)
+            #   SP = ndof kT eta[0] + kT * sum(eta[1:])  (chain "position" term)
+            #   SK = sum(p_eta**2 / (2 Q))              (chain kinetic term)
             eta = np.asarray(thermostat._eta, dtype=float)
             p_eta = np.asarray(thermostat._p_eta, dtype=float)
             chain_masses = np.asarray(thermostat._Q, dtype=float)
             kT = float(thermostat._kT)
-            num_atoms = float(thermostat._num_atoms_global)
-            potential = 3.0 * num_atoms * kT * float(eta[0]) + kT * float(
+            ndof = _nose_hoover_chain_degrees_of_freedom(thermostat)
+            potential = ndof * kT * float(eta[0]) + kT * float(
                 np.sum(eta[1:])
             )
             kinetic = float(np.sum(0.5 * p_eta**2 / chain_masses))

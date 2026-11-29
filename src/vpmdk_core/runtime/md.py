@@ -8,6 +8,7 @@ from typing import Dict
 from ..compat.vasp import VaspCompatConfig, VaspMDConfig
 from ..models import MDConfig
 from ..observers import PrintProgressObserver, VaspCompatObserver
+from .common import _nose_hoover_chain_degrees_of_freedom
 
 
 def _root():
@@ -224,9 +225,14 @@ def _set_nose_hoover_chain_temperature(dyn, atoms, target_temperature: float) ->
     if thermostat is None:
         missing.append("_thermostat")
     else:
-        for attr in ("_Q", "_kT", "_num_atoms_global", "_tdamp"):
+        for attr in ("_Q", "_kT", "_tdamp"):
             if not hasattr(thermostat, attr):
                 missing.append(f"_thermostat.{attr}")
+        # ASE <= 3.29 stores the atom count (_num_atoms_global, Q[0] = 3 N kT
+        # tdamp^2); ASE >= 3.30 stores the degree-of-freedom count (_ndof,
+        # Q[0] = ndof kT tdamp^2). Either one is enough to retarget the chain.
+        if not (hasattr(thermostat, "_ndof") or hasattr(thermostat, "_num_atoms_global")):
+            missing.append("_thermostat._ndof (or _thermostat._num_atoms_global)")
     if not hasattr(dyn, "_p"):
         missing.append("_p")
     if missing:
@@ -247,20 +253,20 @@ def _set_nose_hoover_chain_temperature(dyn, atoms, target_temperature: float) ->
         )
 
     try:
-        num_atoms_global = float(thermostat._num_atoms_global)
+        ndof = _nose_hoover_chain_degrees_of_freedom(thermostat)
         tdamp = float(thermostat._tdamp)
     except (TypeError, ValueError):
         _raise_nose_hoover_chain_temperature_error(
-            "Could not interpret Nose-Hoover chain atom count or damping time."
+            "Could not interpret Nose-Hoover chain degrees of freedom or damping time."
         )
-    if num_atoms_global <= 0 or tdamp <= 0:
+    if ndof <= 0 or tdamp <= 0:
         _raise_nose_hoover_chain_temperature_error(
-            "Nose-Hoover chain atom count and damping time must be positive."
+            "Nose-Hoover chain degrees of freedom and damping time must be positive."
         )
 
     kT = root.units.kB * target_temperature
     thermostat._kT = kT
-    first_mass = 3.0 * num_atoms_global * kT * tdamp**2
+    first_mass = ndof * kT * tdamp**2
     remaining_mass = kT * tdamp**2
     try:
         q[0] = first_mass
