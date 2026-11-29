@@ -52,15 +52,15 @@
 
  General timing and accounting informations for this job:
  ========================================================
-   Total CPU time used (sec):           <elapsed>
-   User time (sec):                    <elapsed>
-   System time (sec):                  <elapsed>
-   Elapsed time (sec):                 <elapsed>
-   Maximum memory used (kb):       <memory>
-   Average memory used (kb):       <memory>
+   Total CPU time used (sec):               0.000
+   User time (sec):                        0.000
+   System time (sec):                      0.000
+   Elapsed time (sec):                     0.000
+   Maximum memory used (kb):            0.0
+   Average memory used (kb):            0.0
    Number of ionic steps:                    1
 
-   Minor page faults:                   <count>
-   Major page faults:                       <count>
-   Voluntary context switches:           <count>
-   Involuntary context switches:           <count>
+   Minor page faults:                         0
+   Major page faults:                             0
+   Voluntary context switches:                 0
+   Involuntary context switches:                 0
