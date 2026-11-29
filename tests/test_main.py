@@ -1472,6 +1472,24 @@ def test_main_warns_that_pseudo_scf_incar_tags_only_affect_compat_output_when_en
     )
 
 
+def test_outcar_preserves_vasp_lattice_row_offset(
+    tmp_path: Path, prepare_inputs, load_atoms,
+) -> None:
+    prepare_inputs(
+        tmp_path,
+        incar_overrides={"NSW": "0", "IBRION": "-1", "ISIF": "0"},
+        extra_bcar={"WRITE_PSEUDO_SCF": "1"},
+    )
+    vpmdk.run_workdir(str(tmp_path), calculator=DummyCalculator())
+
+    lines = (tmp_path / "OUTCAR").read_text().splitlines()
+    block_start = lines.index(" VOLUME and BASIS-vectors are now :")
+    # Fixed-offset readers such as dpdata take the three rows starting at +5.
+    rows = [line.split() for line in lines[block_start + 5 : block_start + 8]]
+    assert [len(row) for row in rows] == [6, 6, 6]
+    assert np.array(rows, dtype=float)[:, :3] == pytest.approx(load_atoms().cell.array)
+
+
 def test_main_default_vasprun_does_not_echo_ignored_pseudo_scf_tags(
     tmp_path: Path, prepare_inputs
 ):
@@ -1560,8 +1578,8 @@ def test_main_pseudo_scf_uses_selected_run_incar_from_dir_argument(
     assert "   NELM = 12" not in outcar
     assert "   NELMIN = 1" not in outcar
     assert "   EDIFF = 1E-03" not in outcar
-    assert "k-points in reciprocal lattice and weights: Monkhorst-Pack" in outcar
-    assert "k-points in reciprocal lattice and weights: Gamma" not in outcar
+    assert "k-points in reciprocal lattice and weights: Gamma" in outcar
+    assert "Monkhorst-Pack" not in outcar
     assert root.find("./incar/i[@name='NELM']").text.strip() == "37"
     assert root.find("./incar/i[@name='NELMIN']").text.strip() == "4"
     assert root.find("./incar/i[@name='EDIFF']").text.strip() == "5.00000000E-07"
@@ -2116,32 +2134,20 @@ def test_huge_incar_integer_is_tolerated_in_both_python_spellings():
     assert incar_module._parse_optional_float("2.5", key="ICHAIN") == 2.5
 
 
-def test_unreadable_optional_input_files_do_not_abort_the_run(tmp_path):
-    # os.path.exists() only proves the entry is there, not that it can be read.
-    # An unreadable (mode 000) or directory POTCAR/KPOINTS made the unguarded
-    # open() raise while writing OUTCAR header metadata, which server mode
-    # reported as calculation_error (exit 2, documented RETRYABLE) for a
-    # permanent permission/type problem -- for KPOINTS, a file VPMDK explicitly
-    # announces as "detected but not used". Both must degrade to "no data".
+def test_unreadable_potcar_is_ignored_in_optional_outcar_metadata(tmp_path: Path):
     from vpmdk_core.io import vasp_compat as vasp_compat_module
 
     directory = tmp_path / "POTCAR_as_dir"
     directory.mkdir()
     assert vasp_compat_module._extract_potcar_titles(str(directory)) == []
-    assert vasp_compat_module._read_non_comment_lines(str(directory)) == []
-
-    unreadable = tmp_path / "KPOINTS"
-    unreadable.write_text("Automatic mesh\n")
+    unreadable = tmp_path / "POTCAR"
+    unreadable.write_text("TITEL = PAW_PBE H\n")
     unreadable.chmod(0o000)
     try:
-        assert vasp_compat_module._read_non_comment_lines(str(unreadable)) == []
         assert vasp_compat_module._extract_potcar_titles(str(unreadable)) == []
     finally:
         unreadable.chmod(0o644)
-    # A readable file still parses.
-    assert vasp_compat_module._read_non_comment_lines(str(unreadable)) == [
-        "Automatic mesh"
-    ]
+    assert vasp_compat_module._extract_potcar_titles(str(unreadable)) == ["PAW_PBE H"]
 
 
 @pytest.mark.parametrize(
@@ -3776,16 +3782,8 @@ def test_fifo_input_files_are_rejected_not_hung(tmp_path):
     assert inputs_module.parse_key_value_file(str(link))["MLP"] == "CHGNET"
 
 
-def test_fifo_kpoints_and_output_artifacts_do_not_hang(tmp_path):
-    import time as time_module
-
+def test_fifo_output_artifacts_do_not_hang(tmp_path: Path):
     from vpmdk_core.io import vasp_compat as vasp_compat_module
-
-    fifo = tmp_path / "KPOINTS"
-    os.mkfifo(fifo)
-    started = time_module.monotonic()
-    assert vasp_compat_module._read_non_comment_lines(str(fifo)) == []
-    assert time_module.monotonic() - started < 5.0
 
     out_fifo = tmp_path / "OUTCAR"
     os.mkfifo(out_fifo)

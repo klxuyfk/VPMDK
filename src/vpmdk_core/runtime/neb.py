@@ -156,16 +156,9 @@ def _read_last_vasprun_step(path: str) -> tuple[float, np.ndarray | None, np.nda
         raise ValueError("vasprun.xml has no <calculation> blocks")
     calculation = calculations[-1]
 
-    # The image file is self-describing about PSTRESS (echoed in <incar>), and
-    # its calculation-level energies/stress carry the VASP
-    # PSTRESS transformations: energy = E + PSTRESS*V (enthalpy) and the
-    # stress diagonal has PSTRESS subtracted. This reader feeds the PARENT
-    # aggregate writers, which re-apply those transformations from the parent
-    # recorder -- so both must be UNDONE here, or a PSTRESS NEB band reported
-    # E+2PV in the parent vasprun (pymatgen), E+PV in the parent OSZICAR/
-    # OUTCAR, and a doubly-shifted parent pressure ('external pressure =
-    # -202.59 kB' where the images correctly said ~-68 kB), while the
-    # per-image files were right -- so nothing looked wrong.
+    # The XML calculation energy includes PV. Recover the model energy
+    # before handing it to the parent recorder, which adds its own PV term.
+    # The XML stress only needs a sign and unit conversion.
     pstress_kbar = 0.0
     pstress_node = root.find("./incar/i[@name='PSTRESS']")
     if pstress_node is not None and pstress_node.text is not None:
@@ -205,14 +198,9 @@ def _read_last_vasprun_step(path: str) -> tuple[float, np.ndarray | None, np.nda
     if stress is not None and stress.shape != (3, 3):
         stress = None
     if stress is not None:
-        # The file holds VASP's convention (kBar, sign opposite to ASE, with
-        # PSTRESS subtracted from the diagonal); every consumer of this
-        # function -- the parent OUTCAR/vasprun writers -- works in RAW
-        # ASE-signed eV/A^3, so reverse both transformations here rather than
-        # round-tripping a VPMDK-only convention.
-        # NOTE: `root` here is the parsed XML element, not the package root.
-        if pstress_kbar:
-            stress = stress + np.eye(3) * pstress_kbar
+        # The file holds VASP's convention (kBar, sign opposite to ASE, raw
+        # tensor without PSTRESS); every consumer of this function -- the
+        # parent OUTCAR/vasprun writers -- works in RAW ASE-signed eV/A^3.
         stress = -stress * _root().KBAR_TO_EV_PER_A3
 
     return energy_value, forces, stress
@@ -1069,7 +1057,6 @@ def run_neb_images(
     input_paths = root._VaspInputPaths(
         incar_path=os.path.join(workdir_abs, "INCAR"),
         potcar_path=potcar_path_abs or os.path.join(workdir_abs, "POTCAR"),
-        kpoints_path=os.path.join(workdir_abs, "KPOINTS"),
     )
     image_dirs = root._discover_neb_image_directories(workdir_abs)
     if len(image_dirs) < 2:
@@ -1169,12 +1156,8 @@ def run_neb_images(
                             neb_mode=True,
                             neb_prev_positions=neb_prev_positions,
                             neb_next_positions=neb_next_positions,
-                            # Without this the per-image artifacts used the
-                            # RAW stress convention while the parent (whose
-                            # recorder carries settings.pstress) used the
-                            # corrected one: the same image differed by the
-                            # full PSTRESS/PV between its own files and the
-                            # parent's.
+                            # Use the same applied pressure for the image
+                            # summary and the parent aggregate.
                             pstress=settings.pstress,
                             # Without this the per-image vasprun echoed NSW=1
                             # (the len(steps) fallback) while the parent

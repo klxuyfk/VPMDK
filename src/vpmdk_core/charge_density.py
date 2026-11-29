@@ -1138,6 +1138,26 @@ def write_chgcar(
     else:
         spin_array = None
 
+    scaled = atoms.get_scaled_positions(wrap=False)
+    if not np.all(np.isfinite(scaled)):
+        raise ValueError("CHGCAR requires finite fractional coordinates.")
+    scaled[:, atoms.pbc] %= 1.0
+    coordinate_rows: list[str] = []
+    for index, position in enumerate(scaled, start=1):
+        # Bader 1.05 reads 3F10.6. ASE also needs a separator between fields.
+        fields = []
+        for axis, value in enumerate(position):
+            width = 10 if axis == 0 else 9
+            coordinate = f"{value:.6f}"
+            # Preserve the six-decimal value and the explicit decimal point.
+            if coordinate[width:].rstrip("0"):
+                raise ValueError(
+                    f"CHGCAR fractional coordinates for atom {index} exceed the "
+                    "supported fixed-width format."
+                )
+            fields.append(coordinate[:width].rjust(10))
+        coordinate_rows.append("".join(fields))
+
     charge = VaspChargeDensity(filename=None)
     charge.atoms.append(atoms.copy())
     charge.chg.append(density_array)
@@ -1146,10 +1166,12 @@ def write_chgcar(
     if spin_array is not None:
         charge.chgdiff.append(spin_array)
     charge.write(str(path), format="chgcar")
-    _rewrite_chgcar_header_precision(path, atoms)
+    _rewrite_chgcar_header_precision(path, atoms, coordinate_rows)
 
 
-def _rewrite_chgcar_header_precision(path: str | os.PathLike[str], atoms) -> None:
+def _rewrite_chgcar_header_precision(
+    path: str | os.PathLike[str], atoms, coordinate_rows: list[str]
+) -> None:
     """Write a VASP-equivalent header that Henkelman bader reads reliably."""
 
     cell = np.asarray(atoms.cell.array, dtype=float)
@@ -1173,7 +1195,12 @@ def _rewrite_chgcar_header_precision(path: str | os.PathLike[str], atoms) -> Non
         next_line_is_counts = all(_is_integer_token(field) for field in count_fields)
         if symbol_fields and count_fields and not symbols_are_counts and next_line_is_counts:
             count_line_index = 6
-    _rewrite_chgcar_coordinate_precision(lines, count_line_index)
+    coordinate_mode_index = count_line_index + 1
+    if lines[coordinate_mode_index].strip().lower().startswith("s"):
+        coordinate_mode_index += 1
+    for index, prefix in enumerate(coordinate_rows, start=coordinate_mode_index + 1):
+        flags = lines[index].split()[3:]
+        lines[index] = " ".join([prefix, *flags])
     Path(path).write_text("\n".join(lines) + "\n")
 
 
@@ -1183,30 +1210,3 @@ def _is_integer_token(value: str) -> bool:
     except ValueError:
         return False
     return True
-
-
-def _rewrite_chgcar_coordinate_precision(lines: list[str], count_line_index: int) -> None:
-    if count_line_index >= len(lines):
-        return
-    try:
-        atom_count = sum(int(value) for value in lines[count_line_index].split())
-    except ValueError:
-        return
-
-    coordinate_mode_index = count_line_index + 1
-    if coordinate_mode_index >= len(lines):
-        return
-    if lines[coordinate_mode_index].strip().lower().startswith("s"):
-        coordinate_mode_index += 1
-    atom_start = coordinate_mode_index + 1
-    for index in range(atom_start, min(atom_start + atom_count, len(lines))):
-        fields = lines[index].split()
-        if len(fields) < 3:
-            continue
-        try:
-            coordinates = [float(value) for value in fields[:3]]
-        except ValueError:
-            continue
-        suffix = fields[3:]
-        prefix = "".join(f"{value:12.6f}" for value in coordinates)
-        lines[index] = f"{prefix}{(' ' + ' '.join(suffix)) if suffix else ''}"

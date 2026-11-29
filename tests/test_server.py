@@ -2149,6 +2149,7 @@ def test_named_model_like_missing_checkpoint_is_rejected_as_a_path(tmp_path: Pat
             {
                 "ORB_MODEL": vpmdk.DEFAULT_ORB_MODEL,
                 "ORB_PRECISION": "float32-high",
+                "ORB_COMPILE": "false",
             },
         ),
         (

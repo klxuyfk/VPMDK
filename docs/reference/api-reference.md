@@ -174,7 +174,7 @@ Class helpers:
 | `fmax` | `0.02` | force criterion in eV/Ang |
 | `relax_cell` | `False` | upgrades default `isif` to `3` |
 | `pressure_kbar` | `None` | mapped to ASE scalar pressure |
-| `energy_tolerance` | `None` | ionic `delta E` stop criterion |
+| `energy_tolerance` | `None` | threshold for the change in ionic energy in eV, using `E + PV` for variable-volume relaxation under pressure |
 | `compat` | `vpmdk.compat.vasp.VaspRelaxConfig \| None` | advanced compatibility metadata |
 
 ### `MDConfig`
@@ -254,6 +254,11 @@ lifecycle interfaces.
 | `neb_mode` | `False` |
 | `neb_prev_positions` | `None` |
 | `neb_next_positions` | `None` |
+| `pstress_kbar` | `None` |
+
+When `pstress_kbar` is unset, `relax()` uses the relaxation's `pressure_kbar`
+for compatibility output. An explicit `pstress_kbar` overrides the reported
+pressure and enthalpy.
 
 ### `RunContext`
 

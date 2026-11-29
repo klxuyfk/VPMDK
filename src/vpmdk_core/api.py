@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from typing import Any
 
 from .compat.vasp import VaspCompatConfig
@@ -319,6 +320,12 @@ def relax(
         pressure_kbar=pressure_kbar,
         energy_tolerance=energy_tolerance,
     )
+    if (
+        compatibility is not None
+        and compatibility.pstress_kbar is None
+        and config.pressure_kbar is not None
+    ):
+        compatibility = replace(compatibility, pstress_kbar=config.pressure_kbar)
     context = RunContext(
         mode="relax",
         ibrion=config.effective_ibrion,

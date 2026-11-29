@@ -20,9 +20,10 @@ a subprocess with ``VPMDK_TEST_REAL_PYMATGEN=1`` (the established escape
 hatch) and the real libraries. The scenario logic lives in this same file
 under ``__main__`` so the checked code and the launcher cannot drift apart.
 
-Known, deliberately-excluded gap: OUTCAR is not readable by ``ase.io.read``
-(it lacks the full POTCAR header ASE's parser requires); that is a recorded
-deferred item, so OUTCAR is only checked textually here.
+OUTCAR is read back through ``ase.io.read(format="vasp-out")`` and
+pymatgen's ``Outcar`` as well (it previously lacked the ``ions per type`` /
+doubled ``POTCAR:`` header, the per-step lattice block, and the NBANDS/NPLWV
+lines those readers require).
 """
 
 from __future__ import annotations
@@ -37,9 +38,27 @@ import pytest
 
 _SRC_DIR = str(Path(__file__).resolve().parent.parent / "src")
 
+_KPOINTS_LABELS = {
+    "kpoints-serial": "Gamma centered (non-serial)",
+    "kpoints-iteration": "Gamma centered (Iteration 5)",
+}
+_POTCAR_TITLE_SUFFIXES = {
+    "potcar-title-iteration": " (Iteration 5)",
+    "potcar-title-running": " (running at 300K)",
+    "potcar-title-serial": " (non-serial)",
+    "potcar-title-polarization": " LCALCPOL = T",
+}
+
 SCENARIOS = {
     # Single point: the minimal, most common request.
     "single-point": {"NSW": "0", "IBRION": "-1"},
+    **{name: {"NSW": "0", "IBRION": "-1"} for name in _KPOINTS_LABELS},
+    **{name: {"NSW": "0", "IBRION": "-1"} for name in _POTCAR_TITLE_SUFFIXES},
+    "system-title-iteration": {"NSW": "0", "IBRION": "-1", "SYSTEM": "Cu Iteration 5"},
+    "system-title-running": {"NSW": "0", "IBRION": "-1", "SYSTEM": "Cu running at 300K"},
+    "ignored-polarization": {"NSW": "0", "IBRION": "-1", "lcalcpol": "T"},
+    "compact-incar": {"NSW": "0", "IBRION": "-1", "PSTRESS": "0", "POTIM": "0.5"},
+    "incar-trailing-commas": {"NSW": "0", "IBRION": "-1", "PSTRESS": "0", "MAGMOM": "0,0"},
     # Ionic relaxation, ions only. The structure is perturbed off symmetry
     # below so the forces are real and several steps actually run.
     "relax": {"NSW": "3", "IBRION": "2", "ISIF": "2", "EDIFFG": "-1E-10", "POTIM": "0.1"},
@@ -123,9 +142,28 @@ def _prepare(workdir: Path, scenario: str) -> None:
             "  0.50  0.50  0.50\n"
         )
     (workdir / "POSCAR").write_text(poscar)
-    lines = [f"{key} = {value}" for key, value in SCENARIOS[scenario].items()]
+    settings = SCENARIOS[scenario]
+    if scenario == "compact-incar":
+        lines = [
+            f"IBRION = {settings['IBRION']}",
+            f"PSTRESS = {settings['PSTRESS']}; NSW = {settings['NSW']}",
+            f"POTIM = {settings['POTIM']}",
+        ]
+    elif scenario == "incar-trailing-commas":
+        lines = [f"{key} = {value}," for key, value in settings.items()]
+        lines.append("LCLIMB = T,")
+    else:
+        lines = [f"{key} = {value}" for key, value in settings.items()]
     (workdir / "INCAR").write_text("\n".join(lines) + "\n")
     (workdir / "BCAR").write_text("MLP=CHGNET\nWRITE_ENERGY_CSV=0\n")
+    if scenario in _KPOINTS_LABELS:
+        (workdir / "KPOINTS").write_text(
+            f"Automatic mesh\n0\n{_KPOINTS_LABELS[scenario]}\n2 2 2\n0 0 0\n"
+        )
+    if scenario in _POTCAR_TITLE_SUFFIXES:
+        (workdir / "POTCAR").write_text(
+            f"   TITEL = PAW_PBE Si 05Jan2001{_POTCAR_TITLE_SUFFIXES[scenario]}\n"
+        )
 
 
 def _oszicar_e0_values(path: Path) -> list[float]:
@@ -210,6 +248,34 @@ def _check_roundtrip(workdir: Path, scenario: str) -> None:
     outcar_energies = _outcar_energies(workdir / "OUTCAR")
     assert len(outcar_energies) == steps, (len(outcar_energies), steps)
     assert abs(outcar_energies[-1] - final_energy) < 1e-5
+
+    # --- OUTCAR through ASE's and pymatgen's readers ---
+    from pymatgen.io.vasp.outputs import Outcar
+
+    outcar_images = ase_io.read(str(workdir / "OUTCAR"), index=":", format="vasp-out")
+    assert len(outcar_images) == steps, (len(outcar_images), steps)
+    outcar_final = outcar_images[-1]
+    assert outcar_final.get_chemical_symbols() == final.get_chemical_symbols()
+    assert abs(outcar_final.get_potential_energy() - final_energy) < 1e-5
+    assert np.allclose(outcar_final.get_forces(), forces, atol=1e-6)
+    assert np.allclose(outcar_final.cell.array, final.cell.array, atol=1e-6)
+    pmg_outcar = Outcar(str(workdir / "OUTCAR"))
+    assert abs(float(pmg_outcar.final_energy) - final_energy) < 1e-5
+    if scenario in _KPOINTS_LABELS:
+        outcar_text = (workdir / "OUTCAR").read_text()
+        assert "k-points in reciprocal lattice and weights: Gamma" in outcar_text
+        assert _KPOINTS_LABELS[scenario] not in outcar_text
+    if scenario == "ignored-polarization":
+        assert "LCALCPOL" not in (workdir / "OUTCAR").read_text()
+    if scenario in _POTCAR_TITLE_SUFFIXES:
+        assert (workdir / "OUTCAR").read_text().count(" POTCAR:    PAW_PBE Si\n") == 2
+    if scenario in {"compact-incar", "incar-trailing-commas"}:
+        outcar_header = (workdir / "OUTCAR").read_text().split("Ionic step", 1)[0]
+        for key in ("PSTRESS", "NSW"):
+            assert f"   {key} = {SCENARIOS[scenario][key]}\n" in outcar_header
+        if scenario == "incar-trailing-commas":
+            assert "   MAGMOM = 0 0\n" in outcar_header
+            assert "   LCLIMB =" not in outcar_header
 
     # --- XDATCAR (when written) through ASE ---
     xdatcar = workdir / "XDATCAR"

@@ -40,7 +40,7 @@ that request is rejected.
 Output/compatibility tags, all `CHARGE_*` tags, and
 `FORCE_CONSTANTS_DISPLACEMENT` remain per-request. They do not rebuild or alter
 the resident force-field calculator. See
-[Server Mode](../user-guide/server-mode.md#startup-bcar-and-request-bcar) for
+[Server Mode](../user-guide/server-mode.md#configuration-authority) for
 the complete authority and mismatch behavior.
 
 ## Output and Compatibility Tags
@@ -146,7 +146,18 @@ molecular crystals, and layered materials) generally need a `*_PLUS_D3` mode.
 
 - `ORB_MODEL`
 - `ORB_PRECISION`
-- `ORB_COMPILE`
+- `ORB_COMPILE` (default: `0`)
+
+With `orb-models 0.5.5` and PyTorch 2.6.0 on CPU, Inductor can produce
+incorrect ORB-v3 energies and forces when it compiles with one Torch thread.
+Its FX graph cache can reuse that compiled graph in processes with other
+thread counts. In VPMDK 0.5.1, set `ORB_COMPILE=false` in BCAR as a workaround.
+For a resident server on 0.5.1, set it in the startup BCAR and restart the server.
+
+VPMDK 0.6.0 uses the same default for local runs and resident servers. Set
+`ORB_COMPILE=1` in the startup BCAR to opt in on a resident server. Before
+using compilation, compare energies and forces against `ORB_COMPILE=false`
+on the intended model and runtime.
 
 ### Eqnorm
 
@@ -331,7 +342,7 @@ for local-only selectors, and empty loader results fail explicitly. Backends
 whose upstream runtime resolves opaque selectors (MatterSim, all FAIRChem v2
 aliases, FAIRChem v1/OCP, and Nequix when `URLS` metadata is absent) receive the
 exact explicit name and are responsible for accepting or rejecting it.
-MatGL's `M3GNet-MP-2021.2.8-PES` default is also a named upstream model and is
+MatGL's `M3GNet-PES-MatPES-PBE-2025.2` default is also a named upstream model and is
 not resolved relative to the BCAR directory. Other MatGL registry names are
 also preserved as opaque model identities and loaded verbatim. Values that are
 absolute, explicitly relative, have a checkpoint suffix, contain a path

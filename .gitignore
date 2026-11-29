@@ -10,6 +10,7 @@ dist/
 
 AGENT.md
 AGENTS.md
+/OUTCAR
 
 # Calculation outputs produced by running the bundled examples in place.
 examples/**/CONTCAR

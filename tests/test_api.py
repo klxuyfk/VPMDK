@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 from pathlib import Path
 
 import numpy as np
@@ -353,6 +354,49 @@ def test_public_relax_reports_non_convergence_and_avoids_outcar_side_effects(
     assert not (tmp_path / "OSZICAR").exists()
     assert not (tmp_path / "vasprun.xml").exists()
     assert not (tmp_path / "CONTCAR").exists()
+
+
+@pytest.mark.parametrize("report_pressure", [None, 0.0], ids=["applied-pressure", "explicit-zero"])
+def test_public_relax_reports_compatibility_pressure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, report_pressure: float | None,
+) -> None:
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+    from ase.io import read
+
+    monkeypatch.chdir(tmp_path)
+    atoms = bulk("Cu", "fcc", a=3.6, cubic=True)
+    tolerance = 0.02
+    applied_pressure = 100.0
+    compatibility = vasp_compat.VaspCompatConfig(pstress_kbar=report_pressure)
+    result = vpmdk.relax(
+        atoms,
+        calculator=EMT(),
+        steps=20,
+        fmax=-tolerance,
+        relax_cell=True,
+        pressure_kbar=applied_pressure,
+        energy_tolerance=tolerance,
+        observer=[vpmdk.VaspCompatObserver(), vpmdk.PrintProgressObserver()],
+        compatibility=compatibility,
+    )
+
+    pressure = applied_pressure if report_pressure is None else report_pressure
+    frames = read(tmp_path / "OUTCAR", index=":", format="vasp-out")
+    enthalpies = [
+        step.potential_energy + pressure * vpmdk.KBAR_TO_EV_PER_A3 * frame.get_volume()
+        for step, frame in zip(result.steps, frames, strict=True)
+    ]
+    deltas = np.diff(enthalpies, prepend=enthalpies[0])
+    for summary in ((tmp_path / "OSZICAR").read_text(), capsys.readouterr().out):
+        energies = [float(value) for value in re.findall(r"F=\s*([-+.\dE]+)", summary)]
+        changes = [float(value) for value in re.findall(r"d E =\s*([-+.\dE]+)", summary)]
+        assert energies == pytest.approx(enthalpies, abs=1e-7)
+        assert changes == pytest.approx(deltas, abs=1e-7)
+        if report_pressure is None:
+            assert abs(changes[-1]) <= tolerance
+    assert result.converged is True
+    assert compatibility.pstress_kbar == report_pressure
 
 
 def test_public_md_maps_thermostat_name(monkeypatch: pytest.MonkeyPatch, load_atoms):

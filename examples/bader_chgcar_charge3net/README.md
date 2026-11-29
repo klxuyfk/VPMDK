@@ -1,7 +1,7 @@
 # Bader Charges From VPMDK CHGCAR
 
-This example runs the optional VPMDK `CHGCAR` path and then passes the generated
-file to the Henkelman Bader executable.
+This example predicts a `CHGCAR` for the two-atom primitive cell of diamond Si
+and passes it to the Henkelman Bader executable.
 
 The run sequence is:
 
@@ -42,15 +42,20 @@ keep the charge-backend paths inside the example input deck.
 Outputs are copied to `examples/bader_chgcar_charge3net/output/`, including
 `CHGCAR`, `ACF.dat`, `BCF.dat`, and `bader.log`.
 
-`reference/` contains a representative run with local paths and timing text
-sanitized. Treat the charge-density and Bader numbers as model/checkpoint
-specific, not as validation baselines.
+`reference/` contains representative calculation and analysis results.
+The charge-density and Bader numbers depend on the model and checkpoint.
 
 ## Notes
 
-- The generated `CHGCAR` contains the ML-predicted volumetric density. It does
-  not include PAW all-electron augmentation data like `AECCAR0 + AECCAR2`.
-- If your analysis requires a VASP-style all-electron reference density, VPMDK
-  cannot synthesize that reference from an MLP charge model.
+- The generated `CHGCAR` contains the ML-predicted valence density. This
+  example uses that density for both partitioning and charge integration.
+- A VASP all-electron Bader reference combines the frozen-core density
+  (`AECCAR0`) and the reconstructed valence density (`AECCAR2`).
+  See the [VASP documentation for LAECHG](https://vasp.at/wiki/LAECHG).
+- An approximate reference for the ML workflow can be prepared separately by
+  reconstructing the frozen-core density from the matching `POTCAR` on the
+  same grid and adding it to the predicted valence density. Pass the resulting
+  grid as `bader CHGCAR -ref CHGCAR_ref` to use it for partitioning while
+  integrating the predicted valence density in `CHGCAR`.
 - `NGXF/NGYF/NGZF=24` keeps the example small. Use production grid settings for
   quantitative work.

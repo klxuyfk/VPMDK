@@ -22,7 +22,7 @@ is also an error.
 |---------|----------------------|---------------------|--------------------|------------------|
 | `ALIGNN` | `alignn` / `AlignnAtomwiseCalculator` | named force field, local model directory, or checkpoint file with sibling `config.json` | `alignn_ff_mptrj` | `DEVICE`; energy, forces, stress via ALIGNN-FF; pure PyTorch for current models, compatible DGL needed for legacy models |
 | `CHGNET` | `chgnet` / `CHGNetCalculator` | local checkpoint path or upstream named/default model | upstream default loader | `DEVICE`, CHGNet graph-converter tags |
-| `MATGL` / `M3GNET` | `matgl` or legacy `m3gnet` / `M3GNetCalculator` or `PESCalculator` | modern MatGL registry name, model directory, or checkpoint path; legacy explicit models must be local files | MatGL `M3GNet-MP-2021.2.8-PES`, or the legacy calculator default | `DEVICE`; explicit MatGL registry names are loaded verbatim; explicit legacy files never fall back to the default when loading fails |
+| `MATGL` / `M3GNET` | `matgl` or legacy `m3gnet` / `M3GNetCalculator` or `PESCalculator` | modern MatGL registry name, model directory, or checkpoint path; legacy explicit models must be local files | MatGL `M3GNet-PES-MatPES-PBE-2025.2`, or the legacy calculator default | `DEVICE`; explicit MatGL registry names are loaded verbatim; explicit legacy files never fall back to the default when loading fails |
 | `MACE` | `mace-torch` / `MACECalculator` | local model path | upstream default calculator behavior when `MODEL` is omitted | `DEVICE`; an explicit missing/non-path `MODEL` is rejected rather than replaced with the default |
 | `MACE_SOYO` | `MACE-SOYO` / `MACESoyoCalculator` | required local `.pth` checkpoint or exported `.pt2` package | none | CUDA only; `MACE_SOYO_HEAD`; independent of ordinary MACE; `MACE_SOYO_CUEQ_METHOD` for direct checkpoints |
 | `PROPHET` | `prophet-mlip` / `KairosCalculator` | required local checkpoint, such as `prophet-oame-mbd.pt` | none | `DEVICE`, `PROPHET_USE_KERNEL`, `PROPHET_USE_COMPILE`; VPMDK defaults both options to false, selecting Prophet's portable e3nn path; kernels require a CUDA device and the upstream `kernel` extra |
@@ -38,7 +38,7 @@ is also an error.
 | `BAM` | `bam-torch` / `RACECalculator` | required local checkpoint file: `BAM-MP-core.pkl` or `BAM-MP-DeNS-model.pkl` | none | `MODEL` required, `DEVICE`; DeNS requires the upstream `BAM_DeNS` version (see below) |
 | `NEQUIP` | `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
 | `ALLEGRO` | `allegro` + `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
-| `ORB` | `orb-models` / `ORBCalculator` | optional local weights path plus optional ORB model key | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` |
+| `ORB` | `orb-models` / `ORBCalculator` | optional local weights path plus optional ORB model key | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` (default: off) |
 | `UPET` | `upet` / `UPETCalculator` | required local checkpoint or named model | none | `UPET_VERSION`, `UPET_NON_CONSERVATIVE`, `UPET_NEIGHBORLIST_DEVICE` / `UPET_NL_DEVICE` |
 | `TACE` | `TACE` / `TACEAseCalc` | required local checkpoint or named foundation model | none | `TACE_DTYPE`, `TACE_SPIN_ON`, `TACE_NEIGHBORLIST_BACKEND`, `TACE_FIDELITY_IDX` / `TACE_LEVEL` |
 | `EQUFLASH` | official `equflash` / `GGNN.common.calculator.UCalculator` | required local EquFlash or EquFlashV2 checkpoint file | none | checkpoint architecture is selected by GGNN metadata; `DEVICE=cpu` requests GGNN CPU mode, but checkpoints that depend on CUDA-only operators (including the validated V1 OAM runtime) still require CUDA |
@@ -49,6 +49,10 @@ is also an error.
 | `DEEPMD` | `deepmd-kit` / `DP` | required local frozen model or supported checkpoint | none | `DEEPMD_TYPE_MAP`, `DEEPMD_HEAD`; server mode requires an explicit model-ordered type map |
 
 ## Non-Obvious Entrypoints and Aliases
+
+MatGL's default M3GNet checkpoint uses PyTorch Geometric. See the
+[MatGL environment notes](../development/backend-environments.md#matgl-and-m3gnet)
+for current and legacy setup.
 
 Some model-family names are not accepted as `MLP` tags. Use the actual VPMDK
 entrypoint below.
@@ -394,3 +398,16 @@ convention.
 See the [AOTI workflow example](../../examples/mace_soyo_aoti/README.md),
 [environment recipe](../development/backend-environments.md#mace-soyo), and
 [validation record](../development/validation.md#2026-11-06-mace-soyo-validation).
+
+
+## Backend and Model Licenses
+
+The BSD 3-Clause license covers VPMDK. Optional backend packages, pretrained
+weights, and hosted services have their own terms. Check the applicable
+package license and model card before using a backend.
+
+- [GRACE / TensorPotential](https://github.com/ICAMS/grace-tensorpotential/blob/master/LICENSE.md)
+  publishes its code under the Academic Software Licence for academic
+  non-commercial use. The upstream license lists a contact for commercial rights.
+- [Matlantis](https://matlantis.com/) is a hosted service. Use of the API is
+  governed by the service terms.

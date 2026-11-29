@@ -28,9 +28,7 @@ class VaspCompatConfig:
     # The INCAR-requested NSW, echoed into vasprun.xml (pymatgen's
     # convergence rule depends on it being the REQUESTED value).
     nsw_requested: int | None = None
-    # The applied PSTRESS in kBar, when the run honors one: VASP subtracts it
-    # from every stress output and echoes it in the OUTCAR 'Pullay stress'
-    # field, so the writers need it to reproduce those lines.
+    # Applied PSTRESS in kBar for the reported pressure and enthalpy.
     pstress_kbar: float | None = None
 
 

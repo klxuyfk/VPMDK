@@ -7,7 +7,10 @@ import sys
 from contextlib import contextmanager
 from typing import Callable, List
 
+from ase import Atoms
+
 from ..compat.vasp import VaspCompatConfig, VaspRelaxConfig
+from ..io.vasp_compat import _pressure_volume_energy
 from ..models import RelaxConfig
 from ..observers import PrintProgressObserver, VaspCompatObserver
 
@@ -19,15 +22,20 @@ def _root():
 class _EnergyConvergenceMonitor:
     """Track ionic step energies and test for convergence."""
 
-    def __init__(self, atoms, tolerance: float):
+    def __init__(
+        self, atoms: Atoms, tolerance: float, *, pressure_kbar: float | None = None
+    ) -> None:
         self._atoms = atoms
         self._tolerance = tolerance
+        self._pressure_kbar = pressure_kbar
         self._previous: float | None = None
 
     def update(self) -> bool:
-        """Return True when the total energy change falls below the tolerance."""
+        """Check the change in ionic energy, including PV for variable volume."""
 
-        energy = self._atoms.get_potential_energy()
+        energy = self._atoms.get_potential_energy() + _pressure_volume_energy(
+            self._atoms, self._pressure_kbar
+        )
         if self._previous is None:
             self._previous = energy
             return False
@@ -83,6 +91,14 @@ def _make_relaxation_builder(
         _warn_pressure_is_inert_at_constant_volume(scalar_pressure, isif)
 
         def build_constant_volume(atoms):
+            # VASP keeps the volume exactly fixed for ISIF=4/5. UnitCellFilter's
+            # constant_volume projects the stress trace but applies a LINEAR
+            # deformation, so the volume drifts at second order (EMT/Cu,
+            # 0.1 A shape change: dV/V = -8.8e-4); FrechetCellFilter
+            # parametrises the cell by exp(traceless) and keeps det F = 1.
+            frechet = getattr(root, "FrechetCellFilter", None)
+            if frechet is not None:
+                return frechet(atoms, constant_volume=True)
             return root.UnitCellFilter(atoms, constant_volume=True)
 
         return build_constant_volume, isif == 5

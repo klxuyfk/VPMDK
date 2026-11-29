@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import contextlib
 import math
-
 import os
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
-from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import groupby
 from typing import Any, List
 
 import numpy as np
+from ase import Atoms
 from ase.data import atomic_masses, atomic_numbers
+
+from ..settings.incar import SUPPORTED_INCAR_TAGS, _raw_incar_assignments
 
 
 def _root():
@@ -36,6 +39,7 @@ class _VasprunStep:
     thermostat_potential: float
     thermostat_kinetic: float
     temperature: float
+    pv_term: float = 0.0
     sc_time: float = 0.0
 
 
@@ -54,6 +58,26 @@ _PSEUDO_SCF_INCAR_TAGS = frozenset({"NELM", "NELMIN", "NELMDL", "EDIFF"})
 _ACTIVE_PSEUDO_SCF_SETTINGS: _PseudoScfSettings | None = None
 
 _VASP_COMMENT_INFO_KEY = "vasp_comment"
+_OUTCAR_INCAR_TAGS = SUPPORTED_INCAR_TAGS - {"LNEBCELL"}
+_OUTCAR_INCAR_VALUE = re.compile(r"(?:[\d.+\-EeDd*, \t]+|\.?(?:T|F|TRUE|FALSE)\.?)", re.I)
+# ASE and pymatgen identify records by substring, even on a POTCAR line.
+_OUTCAR_POTCAR_CONTROL_TEXT = (
+    "Iteration",
+    "ISPIN",
+    "ions per type",
+    "NKPTS",
+    "k-points in reciprocal lattice and weights",
+    "running",
+    "serial",
+    "=",
+    "E-fermi",
+    "number of electron",
+    "total drift:",
+    "soft stop encountered!",
+    "average (electrostatic) potential at core",
+    "NMR quadrupolar parameters",
+    "onsite density matrix",
+)
 
 
 @dataclass(frozen=True)
@@ -62,7 +86,6 @@ class _VaspInputPaths:
 
     incar_path: str | None = None
     potcar_path: str | None = None
-    kpoints_path: str | None = None
 
 
 _ACTIVE_VASP_INPUT_PATHS: _VaspInputPaths | None = None
@@ -490,45 +513,6 @@ def _estimate_neb_chain_approximation(
     )
 
 
-def _read_non_comment_lines(path: str) -> list[str]:
-    """Return stripped non-empty lines with ``#``/``!`` comments removed."""
-
-    if not os.path.exists(path):
-        return []
-    try:
-        import stat as stat_lib
-
-        if not stat_lib.S_ISREG(os.stat(path).st_mode):
-            # A readerless FIFO blocks on open(), so inspect KPOINTS before the
-            # output-time read and treat non-regular input as unavailable.
-            return []
-    except OSError:
-        pass
-    lines: list[str] = []
-    try:
-        handle = open(path, encoding="utf-8", errors="ignore")
-    except OSError:
-        # os.path.exists() only proves the entry is there, not that it can be
-        # read: an unreadable file (mode 000) or a directory at this path makes
-        # open() raise. This helper supplies OPTIONAL OUTCAR-header metadata --
-        # KPOINTS is a file run_workdir explicitly announces as "detected but not
-        # used" -- so an unreadable one must not abort the run. Left unguarded it
-        # escaped as calculation_error (exit 2, documented RETRYABLE) for a
-        # permanent permission/type problem. Degrade to "no lines", exactly as
-        # read_structure already does for an unreadable POTCAR.
-        return []
-    with handle:
-        for raw in handle:
-            line = raw.rstrip("\n")
-            for marker in ("#", "!"):
-                if marker in line:
-                    line = line.split(marker, 1)[0]
-            stripped = line.strip()
-            if stripped:
-                lines.append(stripped)
-    return lines
-
-
 def _extract_potcar_titles(path: str) -> list[str]:
     """Return POTCAR TITEL strings from ``path`` when available."""
 
@@ -538,11 +522,7 @@ def _extract_potcar_titles(path: str) -> list[str]:
     try:
         handle = open(path, encoding="utf-8", errors="ignore")
     except OSError:
-        # Same as _read_non_comment_lines: POTCAR titles are optional OUTCAR
-        # header metadata, and read_structure already swallows an unreadable
-        # POTCAR, so an unreadable/directory POTCAR must degrade the header
-        # rather than kill an otherwise valid calculation with a retryable
-        # calculation_error.
+        # POTCAR titles are optional header metadata, as in read_structure.
         return []
     with handle:
         for line in handle:
@@ -554,26 +534,80 @@ def _extract_potcar_titles(path: str) -> list[str]:
     return titles
 
 
-def _append_outcar_metadata_header(handle, atoms) -> None:
+def _outcar_incar_lines(path: str | None, *, pseudo_scf_enabled: bool) -> list[str]:
+    """Return supported settings safe to echo into the parser-facing header."""
+
+    if path is None or not os.path.isfile(path):
+        return []
+    try:
+        assignments = _raw_incar_assignments(path, continuation_values=True)
+    except OSError:
+        return []
+    tags = _OUTCAR_INCAR_TAGS
+    if pseudo_scf_enabled:
+        tags = tags | _PSEUDO_SCF_INCAR_TAGS
+    # Unimplemented flags may make readers expect nonexistent output blocks.
+    # Numeric and logical values also keep free-form text out of the preamble.
+    lines = []
+    for key, raw_value in assignments.items():
+        if key in tags and _OUTCAR_INCAR_VALUE.fullmatch(raw_value):
+            # Numeric commas may delimit a list or terminate its last value.
+            value = " ".join(raw_value.replace(",", " ").split())
+            if value:
+                lines.append(f"   {key} = {value}\n")
+    return lines
+
+
+def _outcar_potcar_element(title: str) -> str:
+    """Normalize a POTCAR title's element as ASE's OUTCAR reader does."""
+
+    # PAW_PBE H1.25 07Sep2000 and the all-electron H 1/r potential both identify H.
+    symbol_index = 0 if "1/r potential" in title else 1
+    fields = title.split()
+    if len(fields) <= symbol_index:
+        return ""
+    symbol = fields[symbol_index].split("_", 1)[0]
+    return "".join(char for char in symbol if char.isalpha())
+
+
+def _append_outcar_metadata_header(handle, atoms, *, pseudo_scf_enabled: bool) -> None:
     """Append VASP-like metadata/header blocks to ``OUTCAR``."""
 
-    paths = _ACTIVE_VASP_INPUT_PATHS or _VaspInputPaths("INCAR", "POTCAR", "KPOINTS")
-    incar_lines = _read_non_comment_lines(paths.incar_path) if paths.incar_path else []
-    if incar_lines:
+    paths = _ACTIVE_VASP_INPUT_PATHS or _VaspInputPaths("INCAR", "POTCAR")
+    incar_echo = _outcar_incar_lines(paths.incar_path, pseudo_scf_enabled=pseudo_scf_enabled)
+    if incar_echo:
         handle.write(" INCAR:\n")
-        for line in incar_lines:
-            handle.write(f"   {line}\n")
+        handle.writelines(incar_echo)
 
+    # POSCAR species blocks in file order (consecutive runs of one symbol). VASP
+    # prints one POTCAR per block and an "ions per type" line; ase.io.read
+    # (vasp-out) rebuilds the chemical symbols from exactly these two lines and
+    # takes the FIRST HALF of the "POTCAR:" lines because VASP prints each one
+    # twice. Without them every ASE read of this OUTCAR raised ParseError.
+    blocks = [
+        (symbol, sum(1 for _ in group))
+        for symbol, group in groupby(atoms.get_chemical_symbols())
+    ]
     potcar_titles = _extract_potcar_titles(paths.potcar_path) if paths.potcar_path else []
-    if potcar_titles:
+    title_elements = [_outcar_potcar_element(title) for title in potcar_titles]
+    if title_elements != [symbol for symbol, _ in blocks]:
+        potcar_titles = [f"PAW_PBE {symbol}" for symbol, _ in blocks]
+    else:
+        potcar_titles = [
+            f"PAW_PBE {symbol}"
+            if any(marker in title for marker in _OUTCAR_POTCAR_CONTROL_TEXT)
+            else title
+            for title, (symbol, _) in zip(potcar_titles, blocks, strict=True)
+        ]
+    for _ in range(2):
         for title in potcar_titles:
             handle.write(f" POTCAR:    {title}\n")
-    elif len(atoms):
-        seen: OrderedDict[str, None] = OrderedDict()
-        for symbol in atoms.get_chemical_symbols():
-            seen.setdefault(symbol, None)
-        for symbol in seen:
-            handle.write(f" POTCAR:    PAW_PBE {symbol}\n")
+    if blocks:
+        handle.write(
+            "   ions per type =      "
+            + " ".join(f"{count:4d}" for _, count in blocks)
+            + "\n"
+        )
 
     cell = np.asarray(atoms.get_cell().array, dtype=float)
     if abs(np.linalg.det(cell)) > 1e-14:
@@ -587,14 +621,14 @@ def _append_outcar_metadata_header(handle, atoms) -> None:
             f"   {recip[0]:12.9f} {recip[1]:12.9f} {recip[2]:12.9f}\n"
         )
 
-    kp_lines = _read_non_comment_lines(paths.kpoints_path) if paths.kpoints_path else []
-    kpoint_label = "Gamma"
-    if len(kp_lines) >= 3:
-        kpoint_label = kp_lines[2]
-    handle.write(
-        f" k-points in reciprocal lattice and weights: {kpoint_label:<40}\n"
-    )
+    handle.write(" k-points in reciprocal lattice and weights: Gamma\n")
     handle.write("   0.00000000   0.00000000   0.00000000      1.00000000\n\n")
+    # pymatgen < 2026 Outcar requires the per-k-point plane-wave table; the
+    # '******' overflow marker makes it record "unknown" (None) instead of a
+    # fabricated number.
+    handle.write("\n\n" + "-" * 104 + "\n\n\n")
+    handle.write(" k-point   1 :   0.0000 0.0000 0.0000  plane waves:  ******\n\n")
+    handle.write(" maximum and minimum number of plane-waves per node :    ******   ******\n\n")
 
 
 def _append_kpoints_xml(parent) -> None:
@@ -786,7 +820,15 @@ def _initialize_vasp_compat_outputs(
         _require_writable_artifact_path(artifact_name)
 
     with open("OUTCAR", "w", encoding="utf-8") as handle:
-        handle.write(" vasp.6.x compatible output generated by VPMDK\n")
+        # The suffix marks files that follow VASP's PSTRESS conventions (raw
+        # stress rows, enthalpy in OSZICAR F=/E0=). Consumers that had to
+        # compensate for older VPMDK output (e.g. by adding PSTRESS back
+        # to the 'in kB' diagonal and P*V to OSZICAR F=) must skip their
+        # workaround when it is present.
+        handle.write(
+            " vasp.6.x compatible output generated by VPMDK"
+            " (PSTRESS: VASP convention)\n"
+        )
         handle.write(f"   IBRION = {ibrion:6d}\n")
         if isif is not None:
             handle.write(f"   ISIF   = {isif:6d}\n")
@@ -808,10 +850,17 @@ def _initialize_vasp_compat_outputs(
             )
         handle.write(f"   ICHAIN = {0:6d}\n")
         handle.write(
+            "   k-points           NKPTS =      1   k-points in BZ     NKDIM =      1"
+            "   number of bands    NBANDS=      1\n"
+        )
+        # pymatgen's Outcar requires both NBANDS and NPLWV; '******' is VASP's
+        # own overflow marker and pymatgen maps it to None (no plane waves here).
+        handle.write("   total plane-waves  NPLWV = ******\n")
+        handle.write(
             f"   number of dos      NEDOS =    301   number of ions     NIONS = {len(atoms):6d}\n"
         )
         handle.write("\n")
-        _append_outcar_metadata_header(handle, atoms)
+        _append_outcar_metadata_header(handle, atoms, pseudo_scf_enabled=pseudo_scf.enabled)
 
     with open("OSZICAR", "w", encoding="utf-8"):
         pass
@@ -833,6 +882,7 @@ def _append_outcar_compat_step(
     neb_mode: bool = False,
     neb_chain: _NebChainApproximation | None = None,
     pstress_kbar: float | None = None,
+    pv_term: float = 0.0,
 ) -> None:
     """Append a VTST-friendly ionic-step block to ``OUTCAR``."""
 
@@ -852,6 +902,28 @@ def _append_outcar_compat_step(
         handle.write(
             f"\n--------------------------------------- Iteration {step_index:6d}(   1)  ---------------------------------------\n"
         )
+        # VASP prints the current cell in every ionic step, BEFORE the step's
+        # POSITION/TOTAL-FORCE block; ase.io.read takes each frame's cell from
+        # it (required property) and VASP-layout consumers (e.g. force
+        # archives) pair step i with the block that precedes its forces.
+        cell = np.asarray(atoms.get_cell().array, dtype=float)
+        if abs(np.linalg.det(cell)) > 1e-14:
+            reciprocal = np.linalg.inv(cell).T
+        else:
+            reciprocal = np.zeros((3, 3), dtype=float)
+        handle.write(" VOLUME and BASIS-vectors are now :\n")
+        handle.write(" -----------------------------------------------------------------------------\n")
+        # Fixed-offset readers expect this VASP row before the volume. The
+        # model supplies no plane-wave cutoff.
+        handle.write("  energy-cutoff  :      ******\n")
+        handle.write(f"  volume of cell : {abs(float(np.linalg.det(cell))):11.2f}\n")
+        handle.write("      direct lattice vectors                 reciprocal lattice vectors\n")
+        for direct, recip in zip(cell, reciprocal):
+            handle.write(
+                f"  {direct[0]:12.9f} {direct[1]:12.9f} {direct[2]:12.9f}"
+                f"   {recip[0]:12.9f} {recip[1]:12.9f} {recip[2]:12.9f}\n"
+            )
+        handle.write("\n")
         handle.write(" POSITION                                       TOTAL-FORCE (eV/Angst)\n")
         handle.write(" -----------------------------------------------------------------------------------\n")
         for position, force in zip(positions, forces):
@@ -887,33 +959,27 @@ def _append_outcar_compat_step(
             # VPMDK; the flip belongs to the VASP file format only.
             to_kbar = -1.0 / _root().KBAR_TO_EV_PER_A3
             volume = -float(atoms.get_volume())
-            # VASP defines PSTRESS as a Pulay stress: per the PSTRESS
-            # documentation, ALL stress output is corrected by subtracting it
-            # from the diagonal, the 'external pressure' line reports the
-            # CORRECTED pressure (~0 for a cell equilibrated at PSTRESS), and
-            # the 'Pullay stress' field echoes PSTRESS. Reporting the raw
-            # internal pressure here made a converged PSTRESS=500 run read
-            # 'external pressure = 500.00 kB Pullay stress = 0.00' -- the
-            # transpose of VASP's output -- so the VASP-native convergence
-            # signal '|external pressure| ~ 0' claimed the run never reached
-            # the target. The eV 'Total' line is the same tensor times the
-            # volume, so it carries the identical correction.
+            # PSTRESS, as VASP prints it (force.F, FORMAT 7262): the 'Total' and
+            # 'in kB' rows are the RAW stress tensor TSIF (no PSTRESS term), the
+            # 'external pressure' is trace/3 - PSTRESS (~0 for a cell
+            # equilibrated at PSTRESS) and the 'Pullay stress' field echoes
+            # PSTRESS. vasprun.xml's stress varray is the same raw TSIF
+            # (main.F: XML_STRESS(TSIF*EVTOJ*1E22/OMEGA)).
             pullay_kbar = float(pstress_kbar) if pstress_kbar is not None else 0.0
-            diag_shift_ev = pullay_kbar * _root().KBAR_TO_EV_PER_A3 * (-volume)
             ext_pressure = (xx + yy + zz) / 3.0 * to_kbar - pullay_kbar
             handle.write("  FORCE on cell =-STRESS in cart. coord.  units (eV):\n")
             handle.write("  Direction    XX          YY          ZZ          XY          YZ          ZX\n")
             handle.write("  -------------------------------------------------------------------------------------\n")
             handle.write(
-                f"  Total   {xx * volume - diag_shift_ev:11.5f}"
-                f" {yy * volume - diag_shift_ev:11.5f}"
-                f" {zz * volume - diag_shift_ev:11.5f}"
+                f"  Total   {xx * volume:11.5f}"
+                f" {yy * volume:11.5f}"
+                f" {zz * volume:11.5f}"
                 f" {xy * volume:11.5f} {yz * volume:11.5f} {zx * volume:11.5f}\n"
             )
             handle.write(
-                f"  in kB   {xx * to_kbar - pullay_kbar:11.2f}"
-                f" {yy * to_kbar - pullay_kbar:11.2f}"
-                f" {zz * to_kbar - pullay_kbar:11.2f}"
+                f"  in kB   {xx * to_kbar:11.2f}"
+                f" {yy * to_kbar:11.2f}"
+                f" {zz * to_kbar:11.2f}"
                 f" {xy * to_kbar:11.2f} {yz * to_kbar:11.2f} {zx * to_kbar:11.2f}\n"
             )
             handle.write(
@@ -947,6 +1013,9 @@ def _append_outcar_compat_step(
         handle.write("  FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)\n")
         handle.write("  ---------------------------------------------------\n")
         handle.write(f"  free  energy   TOTEN  = {potential_energy:16.8f} eV\n")
+        # VASP leaves one blank line here; ASE reads energy(sigma->0) from the
+        # 4th line after the header and otherwise hit 'kinetic energy EKIN'.
+        handle.write("\n")
         handle.write(
             f"  energy  without entropy= {potential_energy:16.8f}  "
             f"energy(sigma->0) = {potential_energy:16.8f}\n"
@@ -955,6 +1024,11 @@ def _append_outcar_compat_step(
         handle.write(f"  nose potential         = {thermostat_potential:16.8f} eV\n")
         handle.write(f"  nose kinetic           = {thermostat_kinetic:16.8f} eV\n")
         handle.write(f"  total energy ETOTAL    = {total_energy:16.8f} eV\n\n")
+        if pstress_kbar:
+            # main.F FORMAT 7264: VASP adds PSTRESS*V to TOTEN and prints it.
+            handle.write(
+                f"  enthalpy is  TOTEN    = {potential_energy + pv_term:18.8f} eV   P V={pv_term:18.8f}\n\n"
+            )
         if neb_mode:
             handle.write(f"  tangential force (eV/A) {tangential_force:16.6f}\n")
             handle.write(" TANGENT                                        CHAIN-FORCE (eV/Angst)\n")
@@ -984,11 +1058,15 @@ def _append_oszicar_compat_step(
     thermostat_kinetic: float,
     temperature: float,
     forces: np.ndarray | None = None,
+    pv_term: float = 0.0,
 ) -> None:
     """Append one ionic step to ``OSZICAR``."""
 
-    delta = 0.0 if recorder.previous_energy is None else potential_energy - recorder.previous_energy
-    recorder.previous_energy = potential_energy
+    # VASP adds PV after the electronic steps and before writing the ionic
+    # summary, including the F and E0 columns in MD.
+    enthalpy = potential_energy + pv_term
+    delta = 0.0 if recorder.previous_energy is None else enthalpy - recorder.previous_energy
+    recorder.previous_energy = enthalpy
 
     with open("OSZICAR", "a", encoding="utf-8") as handle:
         if recorder.pseudo_scf.enabled:
@@ -1011,18 +1089,27 @@ def _append_oszicar_compat_step(
             handle.write(
                 f"{step_index:7d} T={temperature:8.1f} "
                 f"E= {_root()._format_oszicar_energy(total_energy)} "
-                f"F= {_root()._format_oszicar_energy(potential_energy)} "
-                f"E0= {_root()._format_oszicar_energy(potential_energy)}  "
+                f"F= {_root()._format_oszicar_energy(enthalpy)} "
+                f"E0= {_root()._format_oszicar_energy(enthalpy)}  "
                 f"EK= {_root()._format_oszicar_energy(kinetic_energy)} "
                 f"SP= {_root()._format_oszicar_energy(thermostat_potential)} "
                 f"SK= {_root()._format_oszicar_energy(thermostat_kinetic)}\n"
             )
         else:
             handle.write(
-                f"{step_index:4d} F= {_root()._format_oszicar_energy(potential_energy)} "
-                f"E0= {_root()._format_oszicar_energy(potential_energy)}  "
+                f"{step_index:4d} F= {_root()._format_oszicar_energy(enthalpy)} "
+                f"E0= {_root()._format_oszicar_energy(enthalpy)}  "
                 f"d E = {_root()._format_oszicar_energy(delta)}\n"
             )
+
+
+def _pressure_volume_energy(atoms: Atoms, pstress_kbar: float | None) -> float:
+    """Return the pressure–volume term in eV for the current structure."""
+
+    if not pstress_kbar:
+        return 0.0
+    volume = abs(float(np.linalg.det(atoms.get_cell().array)))
+    return pstress_kbar * _root().KBAR_TO_EV_PER_A3 * volume
 
 
 _INTERNAL_ISIF_FREEZE_MARKER = "_vpmdk_internal_isif_freeze"
@@ -1091,6 +1178,10 @@ def _record_vasp_compat_step(
             apply_constraint=apply_force_constraints,
         )
     stress_matrix = _safe_get_stress_matrix(atoms, mode=recorder.stress_mode)
+    cell = atoms.get_cell().array
+    pv_term = _pressure_volume_energy(atoms, recorder.pstress_kbar)
+    if recorder.ibrion == 0:
+        total_energy += pv_term
     if recorder.neb_mode and neb_chain is None:
         neb_chain = _estimate_neb_chain_approximation(
             positions=np.asarray(atoms.get_positions(), dtype=float),
@@ -1114,6 +1205,7 @@ def _record_vasp_compat_step(
         recorder.neb_mode,
         neb_chain=neb_chain,
         pstress_kbar=recorder.pstress_kbar,
+        pv_term=pv_term,
     )
     _append_oszicar_compat_step(
         recorder,
@@ -1125,10 +1217,11 @@ def _record_vasp_compat_step(
         thermostat_kinetic=thermostat_kinetic,
         temperature=temperature,
         forces=forces,
+        pv_term=pv_term,
     )
     recorder.steps.append(
         _VasprunStep(
-            cell=_matrix_to_nested_list(atoms.get_cell().array),
+            cell=_matrix_to_nested_list(cell),
             scaled_positions=_matrix_to_nested_list(atoms.get_scaled_positions()),
             forces=forces.tolist(),
             stress=None if stress_matrix is None else stress_matrix.tolist(),
@@ -1138,6 +1231,7 @@ def _record_vasp_compat_step(
             thermostat_potential=float(thermostat_potential),
             thermostat_kinetic=float(thermostat_kinetic),
             temperature=float(temperature),
+            pv_term=pv_term,
             sc_time=float(sc_time),
         )
     )
@@ -1429,21 +1523,13 @@ def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
             # when VPMDK reads its own NEB image output back.
             stress = ET.SubElement(calculation, "varray", {"name": "stress"})
             stress_to_kbar = -1.0 / _root().KBAR_TO_EV_PER_A3
-            # Same PSTRESS correction as the OUTCAR block: VASP subtracts the
-            # applied Pulay stress from the diagonal of every stress output,
-            # and this varray is the same tensor OUTCAR prints in kB.
-            pullay_kbar = (
-                float(recorder.pstress_kbar)
-                if recorder.pstress_kbar is not None
-                else 0.0
-            )
-            for row_index, row in enumerate(step.stress):
-                diagonal = [0.0, 0.0, 0.0]
-                diagonal[row_index] = pullay_kbar
+            # Raw tensor, like OUTCAR's 'in kB' row: VASP writes
+            # XML_STRESS(TSIF*EVTOJ*1E22/OMEGA) without any PSTRESS term.
+            for row in step.stress:
                 ET.SubElement(stress, "v").text = (
-                    f"{row[0] * stress_to_kbar - diagonal[0]:16.8f}"
-                    f" {row[1] * stress_to_kbar - diagonal[1]:16.8f}"
-                    f" {row[2] * stress_to_kbar - diagonal[2]:16.8f}"
+                    f"{row[0] * stress_to_kbar:16.8f}"
+                    f" {row[1] * stress_to_kbar:16.8f}"
+                    f" {row[2] * stress_to_kbar:16.8f}"
                 )
 
         energy = ET.SubElement(calculation, "energy")
@@ -1456,14 +1542,7 @@ def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
         # consumer differ from a real VASP run by PSTRESS*V per structure;
         # ASE's reader subtracts parameters['pstress']*V (MR 2685), which the
         # echoes above make available -- both halves must stay together.
-        pv_term = 0.0
-        if recorder.pstress_kbar is not None:
-            pv_term = (
-                float(recorder.pstress_kbar)
-                * _root().KBAR_TO_EV_PER_A3
-                * abs(float(np.linalg.det(np.asarray(step.cell, dtype=float))))
-            )
-        enthalpy = step.potential_energy + pv_term
+        enthalpy = step.potential_energy + step.pv_term
         ET.SubElement(energy, "i", {"name": "e_fr_energy"}).text = f"{enthalpy:16.8f}"
         ET.SubElement(energy, "i", {"name": "e_wo_entrp"}).text = f"{enthalpy:16.8f}"
         ET.SubElement(energy, "i", {"name": "e_0_energy"}).text = f"{enthalpy:16.8f}"

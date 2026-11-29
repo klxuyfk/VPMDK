@@ -115,20 +115,22 @@ MODEL=uma-s-1p1
 FAIRCHEM_TASK=omat
 ```
 
-## MatGL / M3GNet
+## MatGL and M3GNet
 
-Common issue: CUDA-enabled DGL builds must match the active Torch/CUDA stack.
-
-Typical setup:
+MatGL 3 and later use PyTorch Geometric. To use the VPMDK default,
+`M3GNet-PES-MatPES-PBE-2025.2`, install a current MatGL environment that
+can load the [upstream checkpoint](https://huggingface.co/materialyze/M3GNet-PES-MatPES-PBE-2025.2).
 
 ```bash
-pip install dgl-cu121
-pip install matgl
-export DGLBACKEND=pytorch
+pip install "matgl>=3"
 ```
 
-When using packaged models, `MODEL` often points to a model directory rather
-than a single file.
+The default checkpoint was verified on CPU with MatGL 4.1.4, PyTorch 2.8,
+and PyTorch Geometric 2.8.1 on a two-atom diamond Si single point.
+
+Older DGL-based MatGL environments require a matching Torch/DGL stack and a
+compatible legacy model directory selected explicitly with `MODEL`. CUDA builds
+of DGL must match the active Torch/CUDA stack.
 
 ## GRACE / TensorPotential
 

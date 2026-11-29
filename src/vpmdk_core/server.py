@@ -1319,7 +1319,7 @@ _BACKEND_CONFIGURATION_DEFAULTS: dict[str, dict[str, Any]] = {
         "MATLANTIS_PRIORITY": 100,
         "MATLANTIS_MAX_RETRIES": 10,
     },
-    "ORB": {"ORB_PRECISION": "float32-high"},
+    "ORB": {"ORB_PRECISION": "float32-high", "ORB_COMPILE": False},
     "EQNORM": {"EQNORM_COMPILE": False},
     "MATRIS": {"MATRIS_TASK": "efs"},
     "ALPHANET": {"ALPHANET_PRECISION": "32"},
