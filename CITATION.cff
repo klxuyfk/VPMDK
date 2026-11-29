@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "If you use VPMDK in your research, please cite this software."
+message: "Please cite the archived release of VPMDK and the machine-learning potentials you used."
 type: software
 title: "VPMDK: VASP-Protocol Machine-learning Dynamics Kit"
 authors:
@@ -7,9 +7,11 @@ authors:
     given-names: Kagami
     orcid: "https://orcid.org/0009-0005-8266-3557"
     affiliation: "Corteo Co., Ltd., Japan"
-version: 0.5.1
-doi: 10.5281/zenodo.22844538
-date-released: "2026-09-19"
+doi: 10.5281/zenodo.20236617
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.22844538
+    description: "Archived release 0.5.1"
 license: BSD-3-Clause
 repository-code: "https://github.com/klxuyfk/VPMDK"
 repository-artifact: "https://pypi.org/project/vpmdk/"

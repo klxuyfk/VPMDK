@@ -40,7 +40,7 @@ that request is rejected.
 Output/compatibility tags, all `CHARGE_*` tags, and
 `FORCE_CONSTANTS_DISPLACEMENT` remain per-request. They do not rebuild or alter
 the resident force-field calculator. See
-[Server Mode](../user-guide/server-mode.md#startup-bcar-and-request-bcar) for
+[Server Mode](../user-guide/server-mode.md#configuration-authority) for
 the complete authority and mismatch behavior.
 
 ## Output and Compatibility Tags

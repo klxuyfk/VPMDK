@@ -1,28 +1,31 @@
 # VPMDK
 
-VPMDK (*Vasp-Protocol Machine-learning Dynamics Kit*, aka “VasP-MoDoKi”)
-provides a common ASE-oriented interface to machine-learning interatomic
-potentials. It also offers a VASP-style command-line workflow that reads
-`POSCAR`, `INCAR`, and `BCAR` and writes familiar outputs such as `OUTCAR`,
-`OSZICAR`, `CONTCAR`, and `vasprun.xml`.
+[![PyPI](https://img.shields.io/pypi/v/vpmdk.svg)](https://pypi.org/project/vpmdk/)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.20236617.svg)](https://doi.org/10.5281/zenodo.20236617)
 
-Use the Python API for `ase.Atoms` workflows, or use the CLI when existing
-tools expect a VASP-like calculation directory. Supported backends and their
-optional dependencies are listed in the
-[backend reference](docs/reference/backends.md).
+VPMDK (*VASP-Protocol Machine-learning Dynamics Kit*) runs machine-learning
+interatomic potentials such as CHGNet, MACE, SevenNet, and ORB from VASP-style
+`POSCAR` and `INCAR` inputs or through a common ASE Python API. A `BCAR` file
+selects the backend and model. The CLI writes `OUTCAR`, `OSZICAR`, `CONTCAR`,
+and `vasprun.xml` for workflows that use those files.
 
-## Highlights
+```bash
+python -m pip install vpmdk chgnet
+vpmdk --dir ./calc
+```
 
-- One interface across ML potential packages with different model-loading and
-  calculator conventions.
-- Both a Python API for `ase.Atoms` and a directory-based CLI for existing
-  VASP-oriented workflows.
-- Single-point calculations, structural and cell relaxation, molecular
-  dynamics, NEB, and optional charge-density prediction.
-- Familiar VASP-style inputs and outputs, including `INCAR`, `POSCAR`,
-  `OUTCAR`, `OSZICAR`, `CONTCAR`, and `vasprun.xml`.
-- An optional resident server that avoids reloading the same model between
-  short batch calculations.
+Put a `POSCAR` in `./calc` to run a single point with the default CHGNet
+backend. Use `INCAR` to select relaxation or molecular dynamics and `BCAR`
+to change the model or backend.
+
+- Generate force sets or force constants for [phonopy](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_vasp_finite_difference/README.md).
+- Run [VTST-style NEB](https://github.com/klxuyfk/VPMDK/tree/main/examples/neb_nequip_vtst) or a [USPEX 9.4.4 relaxation](https://github.com/klxuyfk/VPMDK/blob/main/examples/uspex_9_4_4_si/README.md).
+- Predict a `CHGCAR` with an optional charge-density model and pass it to [Bader analysis](https://github.com/klxuyfk/VPMDK/blob/main/examples/bader_chgcar_charge3net/README.md).
+- Reuse a loaded model between short calculations with the [resident server](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/server-mode.md).
+
+VPMDK runs independently of VASP and requires no VASP license. VASP is a
+trademark of VASP Software GmbH. VPMDK is an independent project with no
+affiliation with VASP Software GmbH.
 
 ## Supported Backends
 
@@ -34,7 +37,7 @@ Force-field integrations include `CHGNET`, `MATGL` / `M3GNET`, `MACE`, `MACE_SOY
 
 Optional charge-density integrations include ChargE3Net, DeepDFT, and
 DeepCDP. Actual availability depends on the packages and model files installed
-in your environment. See the [backend reference](docs/reference/backends.md)
+in your environment. See the [backend reference](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/backends.md)
 for model requirements, aliases, defaults, and backend-specific caveats.
 
 ## Installation
@@ -50,7 +53,7 @@ For development from a checkout:
 pip install -e .
 ```
 
-See the [installation guide](docs/getting-started/installation.md) for backend
+See the [installation guide](https://github.com/klxuyfk/VPMDK/blob/main/docs/getting-started/installation.md) for backend
 environments and optional dependencies.
 
 ## CLI Quick Start
@@ -87,9 +90,9 @@ vpmdk --dir ./calc
 ```
 
 If `BCAR` is omitted, the CLI defaults to CHGNet. See
-[CLI Workflows](docs/user-guide/cli-workflows.md) for supported run modes and
-the [INCAR](docs/reference/incar-tags.md) and
-[BCAR](docs/reference/bcar-tags.md) references for configuration details.
+[CLI Workflows](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/cli-workflows.md) for supported run modes and
+the [INCAR](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/incar-tags.md) and
+[BCAR](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/bcar-tags.md) references for configuration details.
 
 ## Python API
 
@@ -106,8 +109,8 @@ trajectory = vpmdk.md(atoms, backend, temperature=300, steps=100)
 ```
 
 The Python API does not write VASP compatibility files by default. See the
-[Python API guide](docs/user-guide/python-api.md) and
-[API reference](docs/reference/api-reference.md).
+[Python API guide](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/python-api.md) and
+[API reference](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/api-reference.md).
 
 ## Optional Server Mode
 
@@ -121,18 +124,24 @@ vpmdk stop
 ```
 
 One server processes calculations serially. Read the
-[Server Mode guide](docs/user-guide/server-mode.md) before using it in an
+[Server Mode guide](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/server-mode.md) before using it in an
 automated or shared-system workflow.
 
 ## Documentation and Examples
 
-- [Documentation index](docs/README.md)
-- [Quick start](docs/getting-started/quickstart.md)
-- [CLI workflows](docs/user-guide/cli-workflows.md)
-- [Python API](docs/user-guide/python-api.md)
-- [Backend reference](docs/reference/backends.md)
-- [Runnable examples](examples/README.md)
+- [Documentation index](https://github.com/klxuyfk/VPMDK/blob/main/docs/README.md)
+- [Quick start](https://github.com/klxuyfk/VPMDK/blob/main/docs/getting-started/quickstart.md)
+- [CLI workflows](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/cli-workflows.md)
+- [Python API](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/python-api.md)
+- [Backend reference](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/backends.md)
+- [Runnable examples](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md)
+
+## Citation
+
+Cite the [Zenodo archive](https://doi.org/10.5281/zenodo.20236617) for VPMDK
+and the papers for the potentials you used. For reproducibility, select the
+archived release you ran.
 
 ## License
 
-VPMDK is distributed under the BSD 3-Clause License. See [LICENSE](LICENSE).
+VPMDK is distributed under the BSD 3-Clause License. See [LICENSE](https://github.com/klxuyfk/VPMDK/blob/main/LICENSE).

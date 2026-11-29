@@ -1,0 +1,45 @@
+# Changelog
+
+## 0.6.0 (unreleased)
+
+### VASP-compatible outputs
+
+- With `PSTRESS` set, the OUTCAR `Total` and `in kB` rows and the
+  `vasprun.xml` stress tensor report the calculated stress. The OUTCAR
+  `external pressure` is the calculated pressure minus `PSTRESS`. Ionic
+  `F=` and `E0=` on stdout and in OSZICAR include the pressure–volume term.
+  Positive `EDIFFG` uses the change in that enthalpy for variable-volume
+  relaxation.
+  In fixed-cell MD the term also contributes to `E=` in both summaries and
+  `ETOTAL` in OUTCAR.
+  See the [INCAR reference](docs/reference/incar-tags.md#pressure-and-energy-output).
+- **Migration for output readers.** The first line of the new VPMDK OUTCAR
+  contains `(PSTRESS: VASP convention)`. When that marker is present, skip
+  legacy VPMDK workarounds that add `PSTRESS` back to the stress diagonal or
+  add `PSTRESS × V` to the ionic `F=` or `E0=` in OSZICAR. Apply those
+  workarounds only to older VPMDK output that uses the previous convention.
+  Use OUTCAR's `free energy TOTEN` when you need the model energy before
+  the pressure–volume term.
+- ASE and pymatgen can read VPMDK OUTCAR files, including the calculated
+  species order and per-step cells. The CHGCAR writer uses coordinate fields
+  compatible with Bader 1.05, and the diamond Si example has refreshed
+  reference outputs.
+
+### Calculations and backends
+
+- ORB uses eager execution by default in both local runs and resident servers.
+  With PyTorch 2.6.0 on CPU, Inductor can compile ORB-v3 incorrectly when Torch
+  uses one thread. The compiled graph can be reused from the FX cache across
+  thread counts. For VPMDK 0.5.1, set `ORB_COMPILE=false` in BCAR. For a resident
+  server on 0.5.1, set it in the startup BCAR and restart the server.
+- Nosé–Hoover chain temperature ramps work with ASE 3.30. Python API MD
+  leaves existing OUTCAR files alone, and `ISIF=4/5` relaxations preserve
+  the cell volume.
+- Added ALIGNN-FF and MACE-SOYO force-field backends and validated
+  BAM-MP-DeNS support. Improved DeepDFT probe performance and
+  charge-model checkpoint loading.
+
+### Distribution and documentation
+
+- Updated the PyPI package description, project links, and README examples.
+  The minimum supported dependencies are ASE 3.25.0 and pymatgen 2025.4.20.

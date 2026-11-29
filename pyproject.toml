@@ -4,13 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vpmdk"
-version = "0.5.1"
-description = "Run machine-learning potentials using VASP style inputs."
+version = "0.6.0"
+description = "Run machine-learning interatomic potentials with VASP-style POSCAR and INCAR inputs, or through one ASE Python API."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
-keywords = ["vasp", "molecular-dynamics", "machine-learning", "ase"]
+authors = [{ name = "Kagami Aso" }]
+keywords = [
+  "vasp", "ase", "machine-learning", "machine-learning-potential",
+  "interatomic-potential", "mlip", "mlff", "molecular-dynamics",
+  "structure-relaxation", "nudged-elastic-band", "phonopy", "vtst",
+  "mace", "chgnet", "sevennet", "orb", "mattersim", "fairchem", "deepmd",
+  "nequip", "grace", "materials-science",
+]
 classifiers = [
+  "Environment :: Console",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Scientific/Engineering :: Chemistry",
+  "Topic :: Scientific/Engineering :: Physics",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
@@ -34,6 +46,8 @@ Homepage = "https://github.com/klxuyfk/VPMDK"
 Source = "https://github.com/klxuyfk/VPMDK"
 Documentation = "https://github.com/klxuyfk/VPMDK#readme"
 "Issue Tracker" = "https://github.com/klxuyfk/VPMDK/issues"
+Changelog = "https://github.com/klxuyfk/VPMDK/releases"
+DOI = "https://doi.org/10.5281/zenodo.20236617"
 
 [project.scripts]
 vpmdk = "vpmdk_entry:main"

@@ -398,3 +398,16 @@ convention.
 See the [AOTI workflow example](../../examples/mace_soyo_aoti/README.md),
 [environment recipe](../development/backend-environments.md#mace-soyo), and
 [validation record](../development/validation.md#2026-11-06-mace-soyo-validation).
+
+
+## Backend and Model Licenses
+
+The BSD 3-Clause license covers VPMDK. Optional backend packages, pretrained
+weights, and hosted services have their own terms. Check the applicable
+package license and model card before using a backend.
+
+- [GRACE / TensorPotential](https://github.com/ICAMS/grace-tensorpotential/blob/master/LICENSE.md)
+  publishes its code under the Academic Software Licence for academic
+  non-commercial use. The upstream license lists a contact for commercial rights.
+- [Matlantis](https://matlantis.com/) is a hosted service. Use of the API is
+  governed by the service terms.
