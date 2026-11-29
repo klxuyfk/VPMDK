@@ -1,0 +1,65 @@
+site_name: VPMDK
+site_description: >-
+  VPMDK documentation for machine-learning interatomic potentials using
+  VASP-style inputs and the ASE Python API.
+site_url: https://klxuyfk.github.io/VPMDK/
+repo_url: https://github.com/klxuyfk/VPMDK
+repo_name: klxuyfk/VPMDK
+edit_uri: edit/main/docs/
+copyright: VPMDK is an independent project. VASP is a trademark of VASP Software GmbH.
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Light mode
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+validation:
+  nav:
+    omitted_files: warn
+  links:
+    anchors: warn
+    absolute_links: warn
+
+nav:
+  - Home: README.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Quick start: getting-started/quickstart.md
+  - User guide:
+      - CLI workflows: user-guide/cli-workflows.md
+      - Python API: user-guide/python-api.md
+      - Server mode: user-guide/server-mode.md
+      - Charge density: user-guide/charge-density.md
+  - Reference:
+      - Backends: reference/backends.md
+      - INCAR tags: reference/incar-tags.md
+      - BCAR tags: reference/bcar-tags.md
+      - Python API reference: reference/api-reference.md
+  - Development:
+      - Architecture: development/architecture.md
+      - Backend environments: development/backend-environments.md
+      - Force constants: development/force-constants.md
+      - Validation: development/validation.md
+      - Validation data: development/validation-data/README.md
