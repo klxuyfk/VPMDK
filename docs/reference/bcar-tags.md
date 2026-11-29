@@ -342,7 +342,7 @@ for local-only selectors, and empty loader results fail explicitly. Backends
 whose upstream runtime resolves opaque selectors (MatterSim, all FAIRChem v2
 aliases, FAIRChem v1/OCP, and Nequix when `URLS` metadata is absent) receive the
 exact explicit name and are responsible for accepting or rejecting it.
-MatGL's `M3GNet-MP-2021.2.8-PES` default is also a named upstream model and is
+MatGL's `M3GNet-PES-MatPES-PBE-2025.2` default is also a named upstream model and is
 not resolved relative to the BCAR directory. Other MatGL registry names are
 also preserved as opaque model identities and loaded verbatim. Values that are
 absolute, explicitly relative, have a checkpoint suffix, contain a path

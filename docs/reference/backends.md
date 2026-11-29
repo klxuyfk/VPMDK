@@ -22,7 +22,7 @@ is also an error.
 |---------|----------------------|---------------------|--------------------|------------------|
 | `ALIGNN` | `alignn` / `AlignnAtomwiseCalculator` | named force field, local model directory, or checkpoint file with sibling `config.json` | `alignn_ff_mptrj` | `DEVICE`; energy, forces, stress via ALIGNN-FF; pure PyTorch for current models, compatible DGL needed for legacy models |
 | `CHGNET` | `chgnet` / `CHGNetCalculator` | local checkpoint path or upstream named/default model | upstream default loader | `DEVICE`, CHGNet graph-converter tags |
-| `MATGL` / `M3GNET` | `matgl` or legacy `m3gnet` / `M3GNetCalculator` or `PESCalculator` | modern MatGL registry name, model directory, or checkpoint path; legacy explicit models must be local files | MatGL `M3GNet-MP-2021.2.8-PES`, or the legacy calculator default | `DEVICE`; explicit MatGL registry names are loaded verbatim; explicit legacy files never fall back to the default when loading fails |
+| `MATGL` / `M3GNET` | `matgl` or legacy `m3gnet` / `M3GNetCalculator` or `PESCalculator` | modern MatGL registry name, model directory, or checkpoint path; legacy explicit models must be local files | MatGL `M3GNet-PES-MatPES-PBE-2025.2`, or the legacy calculator default | `DEVICE`; explicit MatGL registry names are loaded verbatim; explicit legacy files never fall back to the default when loading fails |
 | `MACE` | `mace-torch` / `MACECalculator` | local model path | upstream default calculator behavior when `MODEL` is omitted | `DEVICE`; an explicit missing/non-path `MODEL` is rejected rather than replaced with the default |
 | `MACE_SOYO` | `MACE-SOYO` / `MACESoyoCalculator` | required local `.pth` checkpoint or exported `.pt2` package | none | CUDA only; `MACE_SOYO_HEAD`; independent of ordinary MACE; `MACE_SOYO_CUEQ_METHOD` for direct checkpoints |
 | `PROPHET` | `prophet-mlip` / `KairosCalculator` | required local checkpoint, such as `prophet-oame-mbd.pt` | none | `DEVICE`, `PROPHET_USE_KERNEL`, `PROPHET_USE_COMPILE`; VPMDK defaults both options to false, selecting Prophet's portable e3nn path; kernels require a CUDA device and the upstream `kernel` extra |
@@ -49,6 +49,10 @@ is also an error.
 | `DEEPMD` | `deepmd-kit` / `DP` | required local frozen model or supported checkpoint | none | `DEEPMD_TYPE_MAP`, `DEEPMD_HEAD`; server mode requires an explicit model-ordered type map |
 
 ## Non-Obvious Entrypoints and Aliases
+
+MatGL's default M3GNet checkpoint uses PyTorch Geometric. See the
+[MatGL environment notes](../development/backend-environments.md#matgl-and-m3gnet)
+for current and legacy setup.
 
 Some model-family names are not accepted as `MLP` tags. Use the actual VPMDK
 entrypoint below.
