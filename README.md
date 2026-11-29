@@ -21,7 +21,7 @@ to change the model or backend.
 - Generate force sets or force constants for [phonopy](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_vasp_finite_difference/README.md).
 - Run [VTST-style NEB](https://github.com/klxuyfk/VPMDK/tree/main/examples/neb_nequip_vtst) or a [USPEX 9.4.4 relaxation](https://github.com/klxuyfk/VPMDK/blob/main/examples/uspex_9_4_4_si/README.md).
 - Predict a `CHGCAR` with an optional charge-density model and pass it to [Bader analysis](https://github.com/klxuyfk/VPMDK/blob/main/examples/bader_chgcar_charge3net/README.md).
-- Reuse a loaded model between short calculations with the [resident server](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/server-mode.md).
+- Reuse a loaded model between short calculations with the [resident server](https://klxuyfk.github.io/VPMDK/user-guide/server-mode/).
 
 VPMDK runs independently of VASP and requires no VASP license. VASP is a
 trademark of VASP Software GmbH. VPMDK is an independent project with no
@@ -37,7 +37,7 @@ Force-field integrations include `CHGNET`, `MATGL` / `M3GNET`, `MACE`, `MACE_SOY
 
 Optional charge-density integrations include ChargE3Net, DeepDFT, and
 DeepCDP. Actual availability depends on the packages and model files installed
-in your environment. See the [backend reference](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/backends.md)
+in your environment. See the [backend reference](https://klxuyfk.github.io/VPMDK/reference/backends/)
 for model requirements, aliases, defaults, and backend-specific caveats.
 
 ## Installation
@@ -53,7 +53,7 @@ For development from a checkout:
 pip install -e .
 ```
 
-See the [installation guide](https://github.com/klxuyfk/VPMDK/blob/main/docs/getting-started/installation.md) for backend
+See the [installation guide](https://klxuyfk.github.io/VPMDK/getting-started/installation/) for backend
 environments and optional dependencies.
 
 ## CLI Quick Start
@@ -90,9 +90,9 @@ vpmdk --dir ./calc
 ```
 
 If `BCAR` is omitted, the CLI defaults to CHGNet. See
-[CLI Workflows](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/cli-workflows.md) for supported run modes and
-the [INCAR](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/incar-tags.md) and
-[BCAR](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/bcar-tags.md) references for configuration details.
+[CLI Workflows](https://klxuyfk.github.io/VPMDK/user-guide/cli-workflows/) for supported run modes and
+the [INCAR](https://klxuyfk.github.io/VPMDK/reference/incar-tags/) and
+[BCAR](https://klxuyfk.github.io/VPMDK/reference/bcar-tags/) references for configuration details.
 
 ## Python API
 
@@ -109,8 +109,8 @@ trajectory = vpmdk.md(atoms, backend, temperature=300, steps=100)
 ```
 
 The Python API does not write VASP compatibility files by default. See the
-[Python API guide](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/python-api.md) and
-[API reference](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/api-reference.md).
+[Python API guide](https://klxuyfk.github.io/VPMDK/user-guide/python-api/) and
+[API reference](https://klxuyfk.github.io/VPMDK/reference/api-reference/).
 
 ## Optional Server Mode
 
@@ -124,16 +124,16 @@ vpmdk stop
 ```
 
 One server processes calculations serially. Read the
-[Server Mode guide](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/server-mode.md) before using it in an
+[Server Mode guide](https://klxuyfk.github.io/VPMDK/user-guide/server-mode/) before using it in an
 automated or shared-system workflow.
 
 ## Documentation and Examples
 
-- [Documentation index](https://github.com/klxuyfk/VPMDK/blob/main/docs/README.md)
-- [Quick start](https://github.com/klxuyfk/VPMDK/blob/main/docs/getting-started/quickstart.md)
-- [CLI workflows](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/cli-workflows.md)
-- [Python API](https://github.com/klxuyfk/VPMDK/blob/main/docs/user-guide/python-api.md)
-- [Backend reference](https://github.com/klxuyfk/VPMDK/blob/main/docs/reference/backends.md)
+- [Documentation index](https://klxuyfk.github.io/VPMDK/)
+- [Quick start](https://klxuyfk.github.io/VPMDK/getting-started/quickstart/)
+- [CLI workflows](https://klxuyfk.github.io/VPMDK/user-guide/cli-workflows/)
+- [Python API](https://klxuyfk.github.io/VPMDK/user-guide/python-api/)
+- [Backend reference](https://klxuyfk.github.io/VPMDK/reference/backends/)
 - [Runnable examples](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md)
 
 ## Citation
