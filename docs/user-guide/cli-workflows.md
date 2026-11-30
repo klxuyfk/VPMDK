@@ -3,24 +3,24 @@
 ## CLI Contract
 
 The CLI is a VASP-style compatibility layer built on top of the pure execution
-API. It reads files from a selected directory, constructs an ASE calculator,
-runs one workflow, and writes VASP-like outputs back into that same directory.
+API. By default it reads inputs from the current directory, constructs an ASE
+calculator, runs one workflow, and writes VASP-like outputs to that directory.
 
-Main entry point:
+Run VPMDK from the calculation directory.
 
 ```bash
 vpmdk
 ```
 
-Use `--dir PATH` only when you want to target a calculation directory other
-than the current one.
+To launch from elsewhere, specify the calculation directory with
+`vpmdk --dir ./calc`.
 
 ## One-Shot and Resident Execution
 
-Use `vpmdk --dir DIR` for normal isolated runs. `vpmdk run --dir DIR` submits
-the same directory to an existing resident calculator. Server lifecycle,
-configuration inheritance, and queueing are documented in
-[Server Mode](server-mode.md).
+Each one-shot calculation loads its own calculator.
+`vpmdk run --dir DIR` submits a calculation directory to an existing resident
+calculator. Server lifecycle, configuration inheritance, and queueing are
+documented in [Server Mode](server-mode.md).
 
 ## Input Files
 

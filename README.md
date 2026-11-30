@@ -11,12 +11,17 @@ and `vasprun.xml` for workflows that use those files.
 
 ```bash
 python -m pip install vpmdk chgnet
-vpmdk --dir ./calc
 ```
 
-Put a `POSCAR` in `./calc` to run a single point with the default CHGNet
-backend. Use `INCAR` to select relaxation or molecular dynamics and `BCAR`
-to change the model or backend.
+Run VPMDK from the directory containing your `POSCAR`.
+
+```bash
+vpmdk
+```
+
+With only a `POSCAR`, VPMDK runs a single-point calculation with the default
+CHGNet backend. Use `INCAR` to select relaxation or molecular dynamics and
+`BCAR` to change the model or backend.
 
 - Generate force sets or force constants for [phonopy](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_vasp_finite_difference/README.md).
 - Run [VTST-style NEB](https://github.com/klxuyfk/VPMDK/tree/main/examples/neb_nequip_vtst) or a [USPEX 9.4.4 relaxation](https://github.com/klxuyfk/VPMDK/blob/main/examples/uspex_9_4_4_si/README.md).
@@ -83,11 +88,14 @@ MLP=CHGNET
 DEVICE=cpu
 ```
 
-Run the calculation:
+Enter the calculation directory and run VPMDK.
 
 ```bash
-vpmdk --dir ./calc
+cd ./calc
+vpmdk
 ```
+
+To run from the parent directory, use `vpmdk --dir ./calc`.
 
 If `BCAR` is omitted, the CLI defaults to CHGNet. See
 [CLI Workflows](https://klxuyfk.github.io/VPMDK/user-guide/cli-workflows/) for supported run modes and
