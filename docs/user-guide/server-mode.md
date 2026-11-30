@@ -2,11 +2,12 @@
 
 Server mode keeps one calculator resident in memory and reuses it for many
 VASP-style calculation directories. Use it when model loading is a meaningful
-part of the runtime. For isolated calculations, different models, or maximum
-process isolation, continue to use:
+part of the runtime. For standalone calculations, runs with different models,
+or workflows that need process isolation, run the one-shot CLI from each
+calculation directory.
 
 ```bash
-vpmdk --dir ./calc
+vpmdk
 ```
 
 Server mode is available on POSIX systems with Unix-domain sockets. One server
@@ -46,8 +47,8 @@ poll `vpmdk status` rather than treating process creation as readiness.
   credentials.
 - Accepted calculations enter a FIFO queue and execute one at a time.
 - `status` and `stop` remain responsive while a calculation is running.
-- Each request uses the same work-directory execution path as
-  `vpmdk --dir DIR` and writes outputs into that directory.
+- Each request uses the same calculation workflow as the one-shot CLI and
+  writes outputs into the submitted directory.
 - A failed request does not normally terminate the server or later queued work.
 - A client timeout stops waiting; it does not cancel an accepted calculation.
 

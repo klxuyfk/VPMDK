@@ -126,8 +126,8 @@ capability model. Highlights:
 
 These metadata are descriptive and are not a full runtime guarantee.
 
-A workdir run (`vpmdk --dir ...` and server mode) always reports per-atom
-forces, so a backend configuration whose capability model declares `forces=False`
+The one-shot CLI and server mode both report per-atom forces, so a backend
+configuration whose capability model declares `forces=False`
 -- currently only `MATRIS_TASK=e` -- is refused up front with exit 1 instead of
 computing anything. In server mode the decision uses the RESIDENT's effective
 configuration, so a request that inherits the backend tags instead of restating
