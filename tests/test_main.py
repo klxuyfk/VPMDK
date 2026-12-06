@@ -3333,6 +3333,111 @@ def test_density_pair_accepts_fractional_hydrogen_potcar(
     assert not np.any(core.chg[0])
 
 
+def test_chgcar_omits_selective_dynamics_in_single_point(
+    tmp_path: Path, prepare_inputs, monkeypatch: pytest.MonkeyPatch,
+):
+    from ase.calculators.vasp import VaspChargeDensity
+    from ase.io import read
+
+    prepare_inputs(
+        tmp_path, incar_overrides={"NSW": "0", "ENCUT": "400"},
+        extra_bcar={"WRITE_CHGCAR": "1"},
+    )
+    get_atoms = vpmdk.AseAtomsAdaptor.get_atoms
+
+    def get_atoms_with_constraint(structure):
+        atoms = get_atoms(structure)
+        atoms.set_constraint(FixAtoms(indices=[0]))
+        return atoms
+
+    grid_shape = (4, 5, 6)
+    snapshots = []
+
+    def predict(atoms, **kwargs):
+        assert atoms.constraints[0].get_indices().tolist() == [0]
+        snapshots.append(atoms)
+        return vpmdk.ChargeDensityResult(
+            atoms=atoms, density=np.ones(grid_shape), grid_shape=grid_shape, backend="CHARGE3NET",
+        )
+
+    monkeypatch.setattr(vpmdk.AseAtomsAdaptor, "get_atoms", staticmethod(get_atoms_with_constraint))
+    monkeypatch.setattr(vpmdk, "predict_charge_density", predict)
+    vpmdk.run_workdir(str(tmp_path), calculator=DummyCalculator())
+
+    [final] = snapshots
+    assert final.constraints[0].get_indices().tolist() == [0]
+    contcar = read(tmp_path / "CONTCAR", format="vasp")
+    assert contcar.constraints[0].get_indices().tolist() == [0]
+    path = tmp_path / "CHGCAR"
+    header = path.read_text().splitlines()
+    assert header[7].strip().lower() == "direct"
+    assert all(len(row.split()) == 3 for row in header[8:8 + len(final)])
+    assert header[8 + len(final)].strip() == ""
+    valence = VaspChargeDensity(str(path))
+    assert valence.chg[0].shape == grid_shape
+    np.testing.assert_allclose(
+        valence.atoms[0].get_scaled_positions(wrap=False), final.get_scaled_positions(),
+        rtol=0, atol=5.1e-7,
+    )
+    np.testing.assert_allclose(valence.atoms[0].cell, final.cell, rtol=0, atol=5.1e-9)
+    assert not (tmp_path / "AECCAR0").exists()
+
+
+@pytest.mark.parametrize("write_aeccar0", [False, True], ids=["valence-only", "paired"])
+def test_density_headers_omit_velocities_after_md(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch, write_aeccar0: bool,
+):
+    from ase.calculators.vasp import VaspChargeDensity
+
+    workdir = paired_density_workdir
+    if not write_aeccar0:
+        bcar = workdir / "BCAR"
+        bcar.write_text(bcar.read_text().replace("WRITE_AECCAR0=1\n", ""))
+        (workdir / "POTCAR").unlink()
+    with (workdir / "INCAR").open("a") as incar:
+        incar.write("IBRION=0\nNSW=1\nISIF=2\nMDALGO=0\n")
+    shape = (4, 5, 6)
+    snapshots = []
+
+    def initialize_momenta(atoms, temperature):
+        atoms.set_momenta(np.full((len(atoms), 3), 0.1))
+
+    def predict(atoms, **kwargs):
+        momenta = atoms.get_momenta()
+        assert atoms.has("momenta") and np.any(momenta)
+        snapshots.append((atoms, momenta))
+        return vpmdk.ChargeDensityResult(
+            atoms=atoms, density=np.ones(shape), grid_shape=shape, backend="CHARGE3NET",
+        )
+
+    monkeypatch.setattr(vpmdk, "_thermalize_momenta", initialize_momenta)
+    monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", lambda *_, **__: DummyCalculator())
+    monkeypatch.setattr(vpmdk, "predict_charge_density", predict)
+
+    vpmdk.run_workdir(str(workdir))
+
+    [(atoms, momenta)] = snapshots
+    np.testing.assert_array_equal(atoms.get_momenta(), momenta)
+    assert (workdir / "AECCAR0").exists() == write_aeccar0
+    for name in (("CHGCAR", "AECCAR0") if write_aeccar0 else ("CHGCAR",)):
+        path = workdir / name
+        header = path.read_text().splitlines()
+        assert header[7].strip().lower() == "direct"
+        coordinate_end = 8 + len(atoms)
+        assert all(len(row.split()) == 3 for row in header[8:coordinate_end])
+        assert header[coordinate_end].strip() == ""
+        assert header[coordinate_end + 1].split() == [str(n) for n in shape]
+        result = VaspChargeDensity(str(path))
+        assert result.chg[0].shape == shape
+        # The Bader-compatible header writes six decimals for fractional
+        # positions and eight for lattice components.
+        np.testing.assert_allclose(
+            result.atoms[0].get_scaled_positions(wrap=False), atoms.get_scaled_positions(),
+            rtol=0, atol=5.1e-7,
+        )
+        np.testing.assert_allclose(result.atoms[0].cell, atoms.cell, rtol=0, atol=5.1e-9)
+
+
 @pytest.mark.parametrize("ibrion", [1, 2, 3, 11, 12, 40])
 def test_density_pair_rejects_impossible_fixed_cell_relaxation_before_calculation(
     paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch, ibrion: int,

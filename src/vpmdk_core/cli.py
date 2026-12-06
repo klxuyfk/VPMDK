@@ -756,10 +756,8 @@ def run_workdir(
                         **charge_options,
                     )
                     core_grid = None
-                    density_atoms = atoms
                     if site_cores is not None:
                         core_grid = frozen_core_density(atoms, charge_result.density.shape, site_cores)
-                        density_atoms = _atoms_for_density_header(atoms)
                     elif os.path.lexists("AECCAR0"):
                         print(
                             "Warning: This run does not update AECCAR0. If the structure or grid changed, "
@@ -771,6 +769,7 @@ def run_workdir(
                     # aliases or existing contents. Concurrent writers are out of
                     # scope. A failed run can leave incomplete or mixed outputs.
                     # There is no atomic pair update, rollback, backup, or SIGTERM deferral.
+                    density_atoms = _atoms_for_density_header(atoms)
                     vasp_compat.write_chgcar(
                         "CHGCAR",
                         density_atoms,

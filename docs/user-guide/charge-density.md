@@ -235,8 +235,9 @@ against the hashes available in `POTCAR`. Use datasets with a core/valence
 partition appropriate for the charge model, including its treatment of
 semicore electrons. VPMDK writes
 the frozen-core density on the same final structure and grid as `CHGCAR`.
-The paired export omits the selective dynamics line, coordinate flags, and
-velocities from both headers for compatibility with the Bader tools.
+In CLI and resident-server runs, VPMDK omits the `Selective dynamics` line,
+coordinate flags, and velocities from `CHGCAR` and `AECCAR0` headers for
+compatibility with `chgsum.pl` and Bader.
 The constraints still apply to the calculation. This option requires
 `WRITE_CHGCAR=1` and is available in both CLI and resident-server mode.
 NEB image-directory runs do not support it.
