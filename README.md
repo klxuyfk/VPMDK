@@ -28,9 +28,9 @@ CHGNet backend. Use `INCAR` to select relaxation or molecular dynamics and
 - Predict a `CHGCAR` with an optional charge-density model and pass it to [Bader analysis](https://github.com/klxuyfk/VPMDK/blob/main/examples/bader_chgcar_charge3net/README.md).
 - Reuse a loaded model between short calculations with the [resident server](https://klxuyfk.github.io/VPMDK/user-guide/server-mode/).
 
-VPMDK runs independently of VASP and requires no VASP license. VASP is a
-trademark of VASP Software GmbH. VPMDK is an independent project with no
-affiliation with VASP Software GmbH.
+VPMDK runs independently of VASP. Its optional POTCAR-based frozen-core
+export uses PAW data you supply. VASP is a trademark of VASP Software GmbH.
+VPMDK is an independent project with no affiliation with VASP Software GmbH.
 
 ## Supported Backends
 
@@ -97,10 +97,16 @@ vpmdk
 
 To run from the parent directory, use `vpmdk --dir ./calc`.
 
-If `BCAR` is omitted, the CLI defaults to CHGNet. See
-[CLI Workflows](https://klxuyfk.github.io/VPMDK/user-guide/cli-workflows/) for supported run modes and
-the [INCAR](https://klxuyfk.github.io/VPMDK/reference/incar-tags/) and
-[BCAR](https://klxuyfk.github.io/VPMDK/reference/bcar-tags/) references for configuration details.
+The CLI supports selected `INCAR` tags for single points, relaxation, fixed-cell
+MD, NEB, and finite-displacement phonons. Check the
+[INCAR reference](https://klxuyfk.github.io/VPMDK/reference/incar-tags/) before
+reusing a VASP input deck. The CLI defaults to CHGNet when `BCAR` is omitted.
+The [BCAR reference](https://klxuyfk.github.io/VPMDK/reference/bcar-tags/) lists
+options for selecting and configuring the backend.
+
+VPMDK-generated `OUTCAR` files can be read with ASE's `vasp-out` reader and
+pymatgen's `Outcar` parser. For `PSTRESS` and energy conventions, see the
+[INCAR reference](https://klxuyfk.github.io/VPMDK/reference/incar-tags/#pressure-and-energy-output).
 
 ## Python API
 
@@ -143,6 +149,7 @@ automated or shared-system workflow.
 - [Python API](https://klxuyfk.github.io/VPMDK/user-guide/python-api/)
 - [Backend reference](https://klxuyfk.github.io/VPMDK/reference/backends/)
 - [Runnable examples](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md)
+- [Report a bug](https://github.com/klxuyfk/VPMDK/issues/new/choose)
 
 ## Citation
 

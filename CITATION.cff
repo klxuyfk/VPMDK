@@ -7,11 +7,13 @@ authors:
     given-names: Kagami
     orcid: "https://orcid.org/0009-0005-8266-3557"
     affiliation: "Corteo Co., Ltd., Japan"
-doi: 10.5281/zenodo.20236617
+version: "0.6.0"
+date-released: "2026-11-29"
+doi: 10.5281/zenodo.24652772
 identifiers:
   - type: doi
-    value: 10.5281/zenodo.22844538
-    description: "Archived release 0.5.1"
+    value: 10.5281/zenodo.20236617
+    description: "Zenodo archive for all versions"
 license: BSD-3-Clause
 repository-code: "https://github.com/klxuyfk/VPMDK"
 repository-artifact: "https://pypi.org/project/vpmdk/"

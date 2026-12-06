@@ -20,7 +20,7 @@
   `daemon exited before reporting readiness` without waiting for the startup timeout.
 - Fixed ORB startup with the factory's default weights when MODEL is omitted.
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-11-29)
 
 ### VASP-compatible outputs
 

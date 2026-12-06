@@ -1,14 +1,18 @@
 # Contributing
 
-Please open an issue for bugs, documentation errors, or feature requests.
+Please open an [issue](https://github.com/klxuyfk/VPMDK/issues/new/choose) for
+bugs, documentation errors, or feature requests.
 
 For bug reports, include:
 
-- VPMDK version or commit
+- VPMDK version or commit, Python and ASE versions, and backend package version
 - command used
-- relevant input files or a minimal reproducer
+- minimal reproducer with the relevant `BCAR`, `INCAR`, and structure input
 - traceback or warning output
-- expected behavior
+- observed and expected behavior
+
+Remove credentials, private paths, and proprietary inputs such as POTCAR or
+model checkpoints before posting.
 
 Pull requests should include a short description, relevant tests, and any
 documentation updates needed for changed behavior.

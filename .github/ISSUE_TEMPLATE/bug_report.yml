@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a reproducible VPMDK problem.
+body:
+  - type: textarea
+    id: environment
+    attributes:
+      label: Software versions
+      description: Include the VPMDK version or commit and the Python and ASE versions.
+    validations:
+      required: true
+  - type: input
+    id: backend_name
+    attributes:
+      label: Backend name
+      description: Include the force backend and the charge backend if applicable.
+    validations:
+      required: true
+  - type: input
+    id: backend_version
+    attributes:
+      label: Backend package version
+    validations:
+      required: true
+  - type: textarea
+    id: bcar
+    attributes:
+      label: BCAR
+      description: Paste the input with credentials and private paths removed, or state if no BCAR was used.
+    validations:
+      required: true
+  - type: textarea
+    id: incar
+    attributes:
+      label: INCAR
+      description: Paste the input, or state if no INCAR was used.
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal reproducer
+      description: Include the command and relevant structure inputs. Remove credentials, private paths, and proprietary data.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and observed behavior
+      description: Include relevant warnings or the traceback after removing private information.
+    validations:
+      required: true
