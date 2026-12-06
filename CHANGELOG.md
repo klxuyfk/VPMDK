@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added optional `WRITE_AECCAR0` output for constructing a frozen-core Bader
+  reference on the predicted CHGCAR grid using a user-supplied PAW POTCAR.
+  CHGCAR-only runs warn if an existing AECCAR0 is left unchanged.
 - Recognized fractional-hydrogen labels such as `H.75` in POSCAR and POTCAR
   as hydrogen while retaining their PAW dataset labels for matching.
 

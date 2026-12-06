@@ -7,10 +7,19 @@ import os
 import sys
 from typing import Mapping, Sequence
 
+from ase import Atoms
+
 from vpmdk_client import add_client_subcommands
 from vpmdk_protocol import CLIENT_SUBCOMMANDS
 
 from .compat import vasp as vasp_compat
+from .core_density import (
+    frozen_core_density,
+    read_workdir_frozen_cores,
+    validate_fixed_cell_frozen_core_grid,
+    validate_frozen_core_geometry,
+    validate_frozen_core_grid,
+)
 
 
 def _root():
@@ -366,6 +375,15 @@ def _check_backend_species_coverage(
     _check_model_declared_species_coverage(atoms, calculator)
 
 
+def _atoms_for_density_header(atoms: Atoms) -> Atoms:
+    """Copy the geometry without VASP constraint flags or velocities for Bader."""
+
+    density_atoms = atoms.copy()
+    density_atoms.set_constraint()
+    density_atoms.set_momenta(None)
+    return density_atoms
+
+
 def run_workdir(
     workdir: str,
     *,
@@ -423,6 +441,12 @@ def run_workdir(
     write_lammps_traj = root._should_write_lammps_trajectory(bcar)
     write_pseudo_scf = root._should_write_pseudo_scf(bcar)
     write_chgcar = root._should_write_chgcar(bcar)
+    write_aeccar0 = _read_workdir_input(
+        "Invalid BCAR option",
+        lambda: root._coerce_bool_tag(bcar.get("WRITE_AECCAR0", "0"), "WRITE_AECCAR0"),
+    )
+    if write_aeccar0 and not write_chgcar:
+        raise WorkdirInputError("WRITE_AECCAR0 requires WRITE_CHGCAR=1.")
     pseudo_scf_settings = root._pseudo_scf_settings_from_incar(incar, enabled=write_pseudo_scf)
     root._warn_for_unsupported_incar_tags(
         incar,
@@ -473,6 +497,8 @@ def run_workdir(
             if neb_mode:
                 neb_image_dirs = root._discover_neb_image_directories(workdir)
                 if neb_image_dirs:
+                    if write_aeccar0:
+                        raise WorkdirInputError("WRITE_AECCAR0 is unavailable for NEB image directories.")
                     # Wrapped like the flat path's call site (inside
                     # _structure_to_atoms): the POMASS reader's non-regular-file
                     # rejection is an input problem, and unwrapped it escaped as
@@ -516,6 +542,14 @@ def run_workdir(
                 # the exact single-line ``vpmdk --dir`` output).
                 raise WorkdirInputError("POSCAR not found", reported=True)
 
+            site_cores = (
+                _read_workdir_input(
+                    "Invalid WRITE_AECCAR0 input",
+                    lambda: read_workdir_frozen_cores(potcar_path, poscar_path),
+                )
+                if write_aeccar0
+                else None
+            )
             structure = _read_workdir_input(
                 "Failed to read POSCAR",
                 lambda: root.read_structure(poscar_path, potcar_for_structure),
@@ -542,6 +576,11 @@ def run_workdir(
                 return converted
 
             atoms = _read_workdir_input("Invalid POSCAR geometry", _structure_to_atoms)
+            if site_cores is not None and atoms.get_chemical_symbols() != [
+                core.element for core in site_cores
+            ]:
+                raise WorkdirInputError("POTCAR element order does not match the parsed POSCAR.")
+            single_point = settings.nsw <= 0 or settings.ibrion < 0
             if write_chgcar:
                 # Resolve the CHGCAR grid from the user's INCAR (ENCUT / NGX* /
                 # NGXF* / PREC) NOW, on the INPUT structure, before anything is
@@ -563,14 +602,18 @@ def run_workdir(
                 # unwritable node now, before anything is computed (the
                 # recorder's unconditional preflight was scoped down to the
                 # always-written artifacts).
-                def _preflight_chgcar():
+                def _preflight_density_output(path: str) -> None:
                     with root._working_directory(workdir_abs):
-                        root._require_writable_artifact_path("CHGCAR")
+                        root._require_writable_artifact_path(path)
 
                 _read_workdir_input(
-                    "CHGCAR output path is unusable", _preflight_chgcar
+                    "CHGCAR output path is unusable", lambda: _preflight_density_output("CHGCAR")
                 )
-                _read_workdir_input(
+                if write_aeccar0:
+                    _read_workdir_input(
+                        "AECCAR0 output path is unusable", lambda: _preflight_density_output("AECCAR0")
+                    )
+                grid_shape = _read_workdir_input(
                     "Invalid CHGCAR grid settings",
                     lambda: root.determine_vasp_fft_grid(atoms, incar),
                 )
@@ -580,6 +623,19 @@ def run_workdir(
                     "Invalid CHARGE_* option",
                     lambda: root._charge_density_options_from_bcar(bcar),
                 )
+                if site_cores is not None:
+                    if single_point or settings.ibrion in {5, 6, 7, 8}:
+                        _read_workdir_input(
+                            "Invalid WRITE_AECCAR0 input",
+                            lambda: validate_frozen_core_grid(atoms, grid_shape, site_cores),
+                        )
+                    elif settings.ibrion == 0 or (
+                        settings.ibrion > 0 and settings.ibrion != 44 and settings.isif < 3
+                    ):
+                        _read_workdir_input(
+                            "Invalid WRITE_AECCAR0 input",
+                            lambda: validate_fixed_cell_frozen_core_grid(atoms, grid_shape, site_cores),
+                        )
             if calculator is None:
                 calculator = _build_workdir_calculator(
                     bcar, structure=structure, workdir_abs=workdir_abs
@@ -629,7 +685,7 @@ def run_workdir(
                         pstress=settings.pstress,
                         nsw=settings.nsw,
                     )
-            elif settings.nsw <= 0 or settings.ibrion < 0:
+            elif single_point:
                 with root._working_directory(workdir_abs):
                     root.run_single_point(
                         atoms,
@@ -688,18 +744,41 @@ def run_workdir(
                     )
             if write_chgcar:
                 with root._working_directory(workdir_abs):
+                    if site_cores is not None:
+                        validate_frozen_core_geometry(atoms)
+                        final_grid_shape = root.determine_vasp_fft_grid(atoms, incar)
+                        validate_frozen_core_grid(atoms, final_grid_shape, site_cores)
+                        charge_options["grid_shape"] = final_grid_shape
                     charge_result = root.predict_charge_density(
                         atoms,
                         incar=incar,
                         reference=atoms,
                         **charge_options,
                     )
+                    core_grid = None
+                    density_atoms = atoms
+                    if site_cores is not None:
+                        core_grid = frozen_core_density(atoms, charge_result.density.shape, site_cores)
+                        density_atoms = _atoms_for_density_header(atoms)
+                    elif os.path.lexists("AECCAR0"):
+                        print(
+                            "Warning: This run does not update AECCAR0. If the structure or grid changed, "
+                            "do not use the old AECCAR0 as a Bader reference."
+                        )
+
+                    # Both grids are prepared above. Like other workdir outputs,
+                    # these writes follow user-managed symlinks and do not check
+                    # aliases or existing contents. Concurrent writers are out of
+                    # scope. A failed run can leave incomplete or mixed outputs.
+                    # There is no atomic pair update, rollback, backup, or SIGTERM deferral.
                     vasp_compat.write_chgcar(
                         "CHGCAR",
-                        atoms,
+                        density_atoms,
                         charge_result.density,
                         spin_density=charge_result.spin_density,
                     )
+                    if core_grid is not None:
+                        vasp_compat.write_chgcar("AECCAR0", density_atoms, core_grid)
     finally:
         if previous_charge_base_dir is None:
             os.environ.pop(root._CHARGE_ENV_BASE_DIR_VAR, None)

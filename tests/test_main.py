@@ -3234,6 +3234,276 @@ def test_main_writes_chgcar_when_requested(tmp_path: Path, prepare_inputs):
     assert seen["reference"] is not None
 
 
+@pytest.fixture
+def paired_density_workdir(tmp_path: Path, prepare_inputs) -> Path:
+    prepare_inputs(
+        tmp_path,
+        potential="CHGNET",
+        incar_overrides={"NSW": "0", "PREC": "N", "ENCUT": "400"},
+        extra_bcar={"WRITE_CHGCAR": "1", "WRITE_AECCAR0": "1"},
+    )
+    labels = (tmp_path / "POSCAR").read_text().splitlines()[5].split()
+    (tmp_path / "POTCAR").write_text("".join(
+        f"TITEL = PAW_PBE {label}\nPAW radial sets\n3\ngrid\n.05 .4 .8\n"
+        "core charge-density\n.01 .16 0\nEnd of Dataset\n"
+        for label in labels
+    ))
+    return tmp_path
+
+
+@pytest.mark.parametrize("linked_outputs", [False, True])
+def test_main_writes_matching_aeccar0_with_chgcar(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch,
+    linked_outputs: bool,
+):
+    from ase.calculators.vasp import VaspChargeDensity
+
+    tmp_path = paired_density_workdir
+    chgcar = tmp_path / "CHGCAR"
+    aeccar0 = tmp_path / "AECCAR0"
+    if linked_outputs:
+        (tmp_path / "valence").mkdir()
+        (tmp_path / "core").mkdir()
+        (tmp_path / "core" / "density").write_text("an existing output\n")
+        chgcar.symlink_to("valence/density")
+        aeccar0.symlink_to("core/density")
+
+    shape = (8, 8, 8)
+    calculated_atoms = []
+
+    def predict_with_fixed_atom(atoms, **kwargs):
+        atoms.set_constraint(FixAtoms(indices=[0]))
+        calculated_atoms.append(atoms)
+        return vpmdk.ChargeDensityResult(
+            atoms=atoms, density=np.ones(shape), grid_shape=shape, backend="CHARGE3NET",
+        )
+
+    monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", lambda *_, **__: DummyCalculator())
+    monkeypatch.setattr(vpmdk, "predict_charge_density", predict_with_fixed_atom)
+
+    vpmdk.main(["--dir", str(tmp_path)])
+
+    if linked_outputs:
+        assert chgcar.readlink() == Path("valence/density")
+        assert aeccar0.readlink() == Path("core/density")
+    assert calculated_atoms[0].constraints[0].get_indices().tolist() == [0]
+    for density in (chgcar, aeccar0):
+        header = density.read_text().splitlines()
+        assert header[7].strip().lower() == "direct"
+        assert len(header[8].split()) == 3
+
+    valence = VaspChargeDensity(str(chgcar))
+    core = VaspChargeDensity(str(aeccar0))
+    assert core.chg[0].shape == valence.chg[0].shape == shape
+    assert valence.chg[0] == pytest.approx(np.ones(shape))
+    assert core.chg[0].sum() > 0
+    assert core.atoms[0].positions == pytest.approx(valence.atoms[0].positions)
+    assert np.asarray(core.atoms[0].cell) == pytest.approx(np.asarray(valence.atoms[0].cell))
+
+
+def test_density_pair_accepts_fractional_hydrogen_potcar(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    from ase.calculators.vasp import VaspChargeDensity
+    from vpmdk_core.io import inputs
+
+    workdir = paired_density_workdir
+    (workdir / "POSCAR").write_text("Hydrogen\n1\n4 0 0\n0 4 0\n0 0 4\nH\n1\nDirect\n0 0 0\n")
+    (workdir / "POTCAR").write_text(
+        "TITEL = PAW_PBE H.5\nPAW radial sets\n3\ngrid\n.1 .4 .8\n"
+        "core charge-density\n0 0 0\nEnd of Dataset\n"
+    )
+    monkeypatch.setattr(inputs.Potcar, "from_file", lambda path: SimpleNamespace(symbols=["H.5"]))
+    monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", lambda *_, **__: DummyCalculator())
+
+    def predict(atoms, **kwargs):
+        shape = (2, 2, 2)
+        assert atoms.get_chemical_symbols() == ["H"]
+        return vpmdk.ChargeDensityResult(
+            atoms=atoms, density=np.ones(shape), grid_shape=shape, backend="CHARGE3NET",
+        )
+
+    monkeypatch.setattr(vpmdk, "predict_charge_density", predict)
+    vpmdk.run_workdir(str(workdir))
+
+    valence = VaspChargeDensity(str(workdir / "CHGCAR"))
+    core = VaspChargeDensity(str(workdir / "AECCAR0"))
+    assert core.atoms[0].get_chemical_symbols() == valence.atoms[0].get_chemical_symbols() == ["H"]
+    assert core.chg[0].shape == valence.chg[0].shape == (2, 2, 2)
+    assert not np.any(core.chg[0])
+
+
+@pytest.mark.parametrize("ibrion", [1, 2, 3, 11, 12, 40])
+def test_density_pair_rejects_impossible_fixed_cell_relaxation_before_calculation(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch, ibrion: int,
+):
+    from vpmdk_core import core_density
+
+    workdir = paired_density_workdir
+    (workdir / "INCAR").write_text(f"NSW=1\nIBRION={ibrion}\nISIF=2\nNGXF=2\nNGYF=2\nNGZF=2\n")
+    monkeypatch.setattr(core_density, "_MAX_FROZEN_CORE_SAMPLES", 1)
+    monkeypatch.setattr(
+        vpmdk, "_build_calculator_from_tags",
+        lambda *a, **k: pytest.fail("calculator was built for an impossible fixed-cell grid"),
+    )
+    with pytest.raises(vpmdk.WorkdirInputError, match="AECCAR0 sampling work limit"):
+        vpmdk.run_workdir(str(workdir))
+
+
+def test_density_pair_checks_core_work_after_the_cell_changes(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    workdir = paired_density_workdir
+    (workdir / "INCAR").write_text("NSW=1\nIBRION=2\nISIF=3\nNGXF=2\nNGYF=2\nNGZF=2\n")
+
+    def relax(atoms, *args, **kwargs):
+        atoms.set_cell([0.001, 0.001, 0.001], scale_atoms=True)
+
+    monkeypatch.setattr(vpmdk, "run_relaxation", relax)
+    monkeypatch.setattr(
+        vpmdk, "predict_charge_density",
+        lambda *a, **k: pytest.fail("charge inference started on an impossible final grid"),
+    )
+    with pytest.raises(ValueError, match="AECCAR0 sampling work limit") as exc:
+        vpmdk.run_workdir(str(workdir), calculator=DummyCalculator())
+    assert not isinstance(exc.value, vpmdk.WorkdirInputError)
+    assert not (workdir / "CHGCAR").exists()
+    assert not (workdir / "AECCAR0").exists()
+
+
+@pytest.mark.parametrize(("attribute", "value"), [("positions", np.nan), ("cell", np.inf)])
+def test_density_pair_reports_nonfinite_geometry_after_md(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch, attribute: str, value: float,
+):
+    workdir = paired_density_workdir
+    (workdir / "INCAR").write_text("NSW=1\nIBRION=0\nENCUT=400\n")
+
+    def diverge(atoms, *args, **kwargs):
+        getattr(atoms, attribute)[0, 0] = value
+
+    monkeypatch.setattr(vpmdk, "run_md", diverge)
+    monkeypatch.setattr(
+        vpmdk, "predict_charge_density",
+        lambda *a, **k: pytest.fail("charge inference started on a diverged structure"),
+    )
+    with pytest.raises(ValueError, match="structure has non-finite positions or lattice values") as exc:
+        vpmdk.run_workdir(str(workdir), calculator=DummyCalculator())
+    assert not isinstance(exc.value, vpmdk.WorkdirInputError)
+
+
+@pytest.mark.parametrize("final_grid_fits", [False, True])
+def test_density_pair_checks_md_positions_after_running(
+    paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch, final_grid_fits: bool,
+):
+    from vpmdk_core import core_density
+
+    workdir = paired_density_workdir
+    (workdir / "INCAR").write_text("NSW=2\nIBRION=0\nNGXF=2\nNGYF=2\nNGZF=2\n")
+    (workdir / "POSCAR").write_text("Si2\n1\n4 0 0\n0 4 0\n0 0 4\nSi\n2\nDirect\n0 0 0\n.5 .5 .5\n")
+    (workdir / "POTCAR").write_text(
+        "TITEL = PAW_PBE Si\nPAW radial sets\n2\ngrid\n.1 1.0\n"
+        "core charge-density\n.01 0\nEnd of Dataset\n"
+    )
+    # At the initial sites each box has 3³ points. A shift by a half-grid
+    # spacing reduces both boxes to 2³ without changing the cell or radii.
+    monkeypatch.setattr(core_density, "_MAX_FROZEN_CORE_SAMPLES", 16)
+    started = []
+
+    def run_md(atoms, *args, **kwargs):
+        started.append("MD")
+        if final_grid_fits:
+            atoms.set_scaled_positions(atoms.get_scaled_positions() + 0.25)
+
+    def predict(atoms, *, grid_shape=(2, 2, 2), **kwargs):
+        started.append("charge prediction")
+        assert grid_shape == (2, 2, 2)
+        return vpmdk.ChargeDensityResult(
+            atoms=atoms, density=np.ones(grid_shape), grid_shape=grid_shape, backend="CHARGE3NET",
+        )
+
+    monkeypatch.setattr(vpmdk, "run_md", run_md)
+    monkeypatch.setattr(vpmdk, "predict_charge_density", predict)
+    if final_grid_fits:
+        vpmdk.run_workdir(str(workdir), calculator=DummyCalculator())
+        assert started == ["MD", "charge prediction"]
+    else:
+        with pytest.raises(ValueError, match="AECCAR0 sampling work limit") as exc:
+            vpmdk.run_workdir(str(workdir), calculator=DummyCalculator())
+        assert not isinstance(exc.value, vpmdk.WorkdirInputError)
+        assert started == ["MD"]
+    assert (workdir / "CHGCAR").exists() == final_grid_fits
+    assert (workdir / "AECCAR0").exists() == final_grid_fits
+
+
+@pytest.mark.parametrize(("invalid", "message"), [
+    ("no_chgcar", "requires WRITE_CHGCAR=1"),
+    ("no_potcar", "requires a POTCAR"),
+    ("wrong_potcar", "element order or PAW labels"),
+    ("output_directory", "AECCAR0 output path is unusable"),
+    ("neb", "unavailable for NEB image directories"),
+])
+def test_aeccar0_rejects_invalid_inputs_before_running(
+    paired_density_workdir, monkeypatch, invalid, message,
+):
+    workdir = paired_density_workdir
+    if invalid == "no_chgcar":
+        with (workdir / "BCAR").open("a") as tags:
+            tags.write("WRITE_CHGCAR=0\n")
+    elif invalid == "no_potcar":
+        (workdir / "POTCAR").unlink()
+    elif invalid == "wrong_potcar":
+        potcar = workdir / "POTCAR"
+        labels = (workdir / "POSCAR").read_text().splitlines()[5].split()
+        potcar.write_text(potcar.read_text().replace(f"PAW_PBE {labels[0]}", "PAW_PBE Xe", 1))
+    elif invalid == "output_directory":
+        (workdir / "AECCAR0").mkdir()
+    else:
+        (workdir / "INCAR").write_text("IBRION=3\nNSW=1\nIMAGES=1\n")
+        for image in ("00", "01", "02"):
+            (workdir / image).mkdir()
+            (workdir / image / "POSCAR").write_bytes((workdir / "POSCAR").read_bytes())
+
+    monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", lambda *a, **k: pytest.fail("calculator built"))
+    with pytest.raises(vpmdk.WorkdirInputError, match=message):
+        vpmdk.run_workdir(str(workdir))
+    assert not (workdir / "CHGCAR").exists()
+
+
+@pytest.mark.parametrize("dangling", [False, True])
+def test_chgcar_only_warns_and_continues_with_existing_aeccar0(
+    tmp_path, prepare_inputs, monkeypatch, capsys, dangling,
+):
+    prepare_inputs(
+        tmp_path, incar_overrides={"NSW": "0", "ENCUT": "400"},
+        extra_bcar={"WRITE_CHGCAR": "1"},
+    )
+    old_core = tmp_path / "AECCAR0"
+    if dangling:
+        old_core.symlink_to("absent-core")
+    else:
+        old_core.write_text("previous frozen-core grid\n")
+
+    def predict(atoms, **kwargs):
+        shape = (2, 2, 2)
+        return vpmdk.ChargeDensityResult(
+            atoms=atoms, density=np.ones(shape), grid_shape=shape, backend="CHARGE3NET",
+        )
+
+    monkeypatch.setattr(vpmdk, "predict_charge_density", predict)
+    vpmdk.run_workdir(str(tmp_path), calculator=DummyCalculator())
+    assert (tmp_path / "CHGCAR").is_file()
+    warnings = [line for line in capsys.readouterr().out.splitlines()
+                if "This run does not update AECCAR0" in line]
+    assert len(warnings) == 1
+    assert "Bader reference" in warnings[0]
+    if dangling:
+        assert old_core.readlink() == Path("absent-core")
+        assert not old_core.exists()
+    else:
+        assert old_core.read_text() == "previous frozen-core grid\n"
+
+
+
 def test_main_routes_chgcar_backend_from_charge_mlp_flag(tmp_path: Path, prepare_inputs):
     prepare_inputs(
         tmp_path,
