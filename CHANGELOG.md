@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Recognized fractional-hydrogen labels such as `H.75` in POSCAR and POTCAR
+  as hydrogen while retaining their PAW dataset labels for matching.
+
 ## 0.6.0 (unreleased)
 
 ### VASP-compatible outputs

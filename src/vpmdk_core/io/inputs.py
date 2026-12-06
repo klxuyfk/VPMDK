@@ -347,6 +347,13 @@ def _parse_magmom_values(value) -> List[float]:
     return result
 
 
+def _paw_label_element(label: str) -> str:
+    """Return the element for a PAW label, including fractional hydrogen."""
+
+    base = label.split("_", 1)[0].strip() or label
+    return "H" if re.fullmatch(r"H[0-9]*\.[0-9]+", base) else base
+
+
 def _normalize_species_labels(symbols: Iterable[object]) -> List[str]:
     """Return species labels with POTCAR-style suffixes removed."""
 
@@ -364,8 +371,7 @@ def _normalize_species_labels(symbols: Iterable[object]) -> List[str]:
                 continue
         if not text:
             continue
-        base = text.split("_", 1)[0].strip()
-        normalized.append(base or text)
+        normalized.append(_paw_label_element(text))
     return normalized
 
 
@@ -983,7 +989,7 @@ def _scan_poscar_species_counts(lines):
                 # LEADING valid element symbols (with pymatgen's VASP-6
                 # hash/underscore normalization) are species; the first
                 # non-element token ends the species portion of the line.
-                normalized = token.split("/")[0].split("_")[0]
+                normalized = _paw_label_element(token.partition("/")[0])
                 if normalized in _ELEMENT_SYMBOLS:
                     symbols.append(token)
                 else:
