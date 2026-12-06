@@ -19,7 +19,7 @@ Optional backends (skipped unless env vars are set):
 - SevenNet: VPMDK_SEVENNET_MODEL, optional VPMDK_SEVENNET_MODAL / VPMDK_SEVENNET_FILE_TYPE
 - FlashTP: VPMDK_FLASHTP_MODEL, optional VPMDK_FLASHTP_MODAL
 - EquFlash/EquFlashV2: VPMDK_EQUFLASH_MODEL, optional VPMDK_EQUFLASH_DEVICE
-- MatGL: VPMDK_MATGL_MODEL
+- MatGL: VPMDK_MATGL_MODEL or VPMDK_TEST_MATGL_DEFAULT=1 for the default CPU checkpoint
 - Eqnorm: VPMDK_EQNORM_MODEL, optional VPMDK_EQNORM_VARIANT
 - MatRIS: VPMDK_MATRIS_MODEL, optional VPMDK_MATRIS_TASK
 - AlphaNet: VPMDK_ALPHANET_MODEL, optional VPMDK_ALPHANET_CONFIG / VPMDK_ALPHANET_PRECISION
@@ -38,10 +38,12 @@ Optional backends (skipped unless env vars are set):
 
 import importlib.util
 import os
+import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from ase.io import read as ase_read
@@ -519,6 +521,79 @@ def test_md_mattersim_optional(tmp_path: Path, data_dir: Path) -> None:
     _write_inputs(tmp_path, data_dir, bcar)
     _run_vpmdk(tmp_path)
     _assert_outputs(tmp_path)
+
+
+def _check_matgl_default_cpu_matches_ase() -> None:
+    from vpmdk_core.backends.m3gnet import _check_default_matgl_version
+
+    try:
+        _check_default_matgl_version(None)
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+
+    matgl = pytest.importorskip("matgl")
+    matgl_ase = pytest.importorskip("matgl.ext.ase")
+    from ase.build import bulk
+    from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
+    import numpy as np
+
+    try:
+        potential = matgl.load_model(vpmdk.DEFAULT_MATGL_MODEL)
+    except Exception as exc:
+        # MatGL wraps Hugging Face lookup errors. Only missing or inaccessible
+        # cache entries are prerequisites; loading invalid weights must fail.
+        cause: BaseException | None = exc
+        while cause is not None:
+            if isinstance(cause, (LocalEntryNotFoundError, OfflineModeIsEnabled)):
+                pytest.skip(f"MatGL default checkpoint unavailable: {cause}")
+            cause = cause.__cause__
+        raise
+
+    atoms = bulk("Si", "diamond", a=5.43)
+    atoms.set_cell(atoms.cell.array @ np.diag([1.02, 0.99, 1.01]), scale_atoms=True)
+    atoms.positions[1] += [0.04, -0.02, 0.03]
+    reference = atoms.copy()
+    reference.calc = matgl_ase.PESCalculator(potential.to("cpu"), stress_unit="eV/A3")
+    atoms.calc = vpmdk.build_calculator(vpmdk.BackendConfig(mlp="MATGL", device="cpu"))
+
+    for method in ("get_potential_energy", "get_forces", "get_stress"):
+        options = {"voigt": False} if method == "get_stress" else {}
+        np.testing.assert_allclose(getattr(atoms, method)(**options), getattr(reference, method)(**options))
+
+
+@pytest.mark.integration
+def test_matgl_default_cpu_matches_ase(tmp_path: Path) -> None:
+    if os.environ.get("VPMDK_TEST_MATGL_DEFAULT") != "1":
+        pytest.skip("Set VPMDK_TEST_MATGL_DEFAULT=1 with the default checkpoint available.")
+
+    # Run outside pytest's conftest so the numerical comparison uses real
+    # pymatgen while the rest of this test session can still use its stubs.
+    script = dedent("""\
+        import runpy
+        import sys
+
+        import pytest
+
+        try:
+            pytest.importorskip("pymatgen.core")
+            runpy.run_path(sys.argv[1])["_check_matgl_default_cpu_matches_ase"]()
+        except pytest.skip.Exception as exc:
+            print(exc, file=sys.stderr)
+            sys.exit(77)
+        """)
+    test_file = Path(__file__).resolve()
+    source = test_file.parents[2] / "src"
+    pythonpath = [str(source)]
+    if inherited_path := os.environ.get("PYTHONPATH"):
+        pythonpath.append(inherited_path)
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(test_file)], cwd=tmp_path,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(pythonpath)),
+        capture_output=True, text=True, timeout=180,
+    )
+    if result.returncode == 77:
+        pytest.skip(result.stderr.strip())
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.integration

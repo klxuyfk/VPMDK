@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sys
+import warnings
+from importlib.metadata import version
 from typing import Any, Dict
 
 from ..backend_common import ModelReference, ModelReferenceKind
@@ -10,6 +12,23 @@ from ..backend_common import ModelReference, ModelReferenceKind
 
 def _root() -> Any:
     return sys.modules["vpmdk_core"]
+
+
+def _check_default_matgl_version(model: str | None) -> None:
+    default = _root().DEFAULT_MATGL_MODEL
+    selector = (model or "").strip()
+    if selector and selector.casefold() != default.casefold():
+        return
+    try:
+        from packaging.version import Version
+
+        installed = Version(version("matgl"))
+    except (ImportError, ValueError):
+        warnings.warn("Cannot verify the MatGL version for the default model. It requires matgl>=4.1.0.",
+                      RuntimeWarning, stacklevel=2)
+        return
+    if installed.release < (4, 1):
+        raise RuntimeError(f"The default MatGL model {default!r} requires matgl>=4.1.0 (found {installed}).")
 
 
 def _matgl_calculator_requires_potential(calculator_cls: Any) -> bool:
@@ -374,6 +393,7 @@ def _build_m3gnet_calculator(bcar_tags: Dict[str, str]):
     device = root._resolve_device(bcar_tags.get("DEVICE"))
 
     if not root._USING_LEGACY_M3GNET:
+        _check_default_matgl_version(bcar_tags.get("MODEL"))
         model_reference = root._resolve_backend_model_reference(
             "MATGL", bcar_tags.get("MODEL")
         )

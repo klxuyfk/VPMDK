@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The default MatGL checkpoint requires MatGL 4.1.0 or later to evaluate its
+  three-body interactions correctly. VPMDK stops with an error on older
+  MatGL releases when this checkpoint is requested by its default name or
+  `MODEL` is omitted. If VPMDK cannot determine the MatGL version, it warns and continues.
 - Added optional `WRITE_AECCAR0` output for constructing a frozen-core Bader
   reference on the predicted CHGCAR grid using a user-supplied PAW POTCAR.
   CHGCAR-only runs warn if an existing AECCAR0 is left unchanged.
