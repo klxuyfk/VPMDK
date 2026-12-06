@@ -18,6 +18,7 @@
   errors in the launcher diagnostic. If a daemon exits while a forked worker
   still holds the readiness pipe, the launcher reports
   `daemon exited before reporting readiness` without waiting for the startup timeout.
+- Fixed ORB startup with the factory's default weights when MODEL is omitted.
 
 ## 0.6.0 (unreleased)
 

@@ -667,6 +667,18 @@ def test_orb_remote_uri_and_compile_reach_the_model_factory(
     assert seen["compile"] is expected
 
 
+def test_orb_omitted_model_uses_the_factory_default_weights(monkeypatch: pytest.MonkeyPatch):
+    url = "https://example.invalid/orb-default.ckpt"
+
+    def factory(*, weights_path=url, **kwargs):
+        assert weights_path == url
+        return object()
+
+    monkeypatch.setattr(vpmdk, "ORBCalculator", lambda model, device=None: model)
+    monkeypatch.setattr(vpmdk, "ORB_PRETRAINED_MODELS", {vpmdk.DEFAULT_ORB_MODEL: factory})
+    vpmdk._build_orb_calculator({})
+
+
 def test_shared_model_resolver_never_treats_matlantis_path_shape_as_local(
     tmp_path: Path,
 ):

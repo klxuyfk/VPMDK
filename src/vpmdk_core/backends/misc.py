@@ -153,21 +153,18 @@ def _build_orb_calculator(bcar_tags: Dict[str, str]):
     weights_reference = root._resolve_backend_model_reference(
         "ORB", bcar_tags.get("MODEL")
     )
-    # An explicit MODEL (a local checkpoint or a remote URI) overrides the
-    # factory's bundled default weights; an omitted MODEL keeps that default.
-    weights_path = (
-        None
-        if weights_reference.kind is root.ModelReferenceKind.DEFAULT
-        else weights_reference.value
-    )
+    # Omitting the keyword lets the factory use its default checkpoint URL.
+    model_kwargs = {}
+    if weights_reference.kind is not root.ModelReferenceKind.DEFAULT:
+        model_kwargs["weights_path"] = weights_reference.value
 
     model = root._require_loaded_model(
         model_factory(
-            weights_path=weights_path or None,
             device=device,
             precision=precision,
             compile=compile_flag,
             train=False,
+            **model_kwargs,
         ),
         backend_name="ORB",
         model=str(model_name),
