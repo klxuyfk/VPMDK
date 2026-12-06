@@ -9,6 +9,11 @@
   from the `CHGCAR` and `AECCAR0` headers they write.
 - Recognized fractional-hydrogen labels such as `H.75` in POSCAR and POTCAR
   as hydrogen while retaining their PAW dataset labels for matching.
+- Fixed daemon startup cancellation when the launcher receives `SIGTERM`
+  (exit 143) or `SIGINT` (Ctrl-C, exit 130), and preserved multiline startup
+  errors in the launcher diagnostic. If a daemon exits while a forked worker
+  still holds the readiness pipe, the launcher reports
+  `daemon exited before reporting readiness` without waiting for the startup timeout.
 
 ## 0.6.0 (unreleased)
 

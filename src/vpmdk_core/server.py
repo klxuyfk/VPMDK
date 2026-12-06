@@ -22,7 +22,7 @@ import threading
 import time
 import traceback as traceback_module
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
 from vpmdk_protocol import (
@@ -4358,7 +4358,9 @@ def _move_fd_above_stdio(fd: int) -> int:
     return relocated
 
 
-def _reap_with_deadline(pid: int, deadline: float) -> None:
+def _reap_with_deadline(
+    pid: int, deadline: float, *, cancelled: Callable[[], bool] | None = None,
+) -> None:
     """Reap ``pid`` without blocking past ``deadline``.
 
     A stalled intermediate child is left for init rather than hanging the CLI.
@@ -4371,9 +4373,174 @@ def _reap_with_deadline(pid: int, deadline: float) -> None:
             return
         if reaped:
             return
-        if time.monotonic() >= deadline:
+        if (cancelled is not None and cancelled()) or time.monotonic() >= deadline:
             return
         time.sleep(0.01)
+
+
+class _DaemonStartCancelled(Exception):
+    def __init__(self, signum: int, stopped: bool) -> None:
+        self.signum = signum
+        message = f"Server startup interrupted by {signal.Signals(signum).name}."
+        if not stopped:
+            message += " The daemon may still be shutting down."
+        super().__init__(message)
+
+
+@contextlib.contextmanager
+def _launcher_signal_handlers(handler: Callable[[int, Any], None]):
+    """Observe cancellation while the launcher waits for daemon startup."""
+
+    previous = {}
+    try:
+        if threading.current_thread() is threading.main_thread():
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                handler_at_entry = signal.getsignal(signum)
+                if handler_at_entry != signal.SIG_IGN:
+                    previous[signum] = handler_at_entry
+                    signal.signal(signum, handler)
+        yield
+    finally:
+        for signum, original in previous.items():
+            signal.signal(signum, original if original is not None else signal.SIG_DFL)
+
+
+def _write_daemon_startup_error(fd: int, message: str) -> None:
+    """Send a byte-counted error and close this process's readiness descriptor."""
+
+    try:
+        payload = _encode_utf8_lenient(message)
+        remaining = memoryview(f"ERROR:{len(payload)}\n".encode("ascii") + payload)
+        while remaining:
+            remaining = remaining[os.write(fd, remaining):]
+    finally:
+        os.close(fd)
+
+
+@dataclass
+class _DaemonStartup:
+    fd: int
+    pid: int | None = None
+    message: str | None = None
+    closed: bool = False
+    pending: bytearray = field(default_factory=bytearray)
+    error_size: int | None = None
+
+    @property
+    def error_complete(self) -> bool:
+        return self.error_size is not None and len(self.pending) >= self.error_size
+
+    @property
+    def ready_complete(self) -> bool:
+        return self.error_size is None and self.pending.startswith(b"READY:") and b"\n" in self.pending
+
+    def received_error(self) -> str | None:
+        if self.error_size is None:
+            return None
+        payload = self.pending[:self.error_size].decode("utf-8", errors="replace").strip()
+        return f"ERROR:{payload}"
+
+    def poll(self, timeout: float) -> bool:
+        """Read the notification pipe, returning False when no data is ready."""
+        if not select.select([self.fd], [], [], timeout)[0]:
+            return False
+        chunk = os.read(self.fd, 4096)
+        self.closed = not chunk
+        if self.message is not None:
+            return True
+        self.pending.extend(chunk)
+        if self.pid is None and self.pending.startswith(b"PID:"):
+            line, separator, tail = self.pending.partition(b"\n")
+            if separator or self.closed:
+                self.pid = int(line.removeprefix(b"PID:"))
+                self.pending = tail
+        if self.error_size is None and self.pending.startswith(b"ERROR:"):
+            header, separator, tail = self.pending.partition(b"\n")
+            size = header.removeprefix(b"ERROR:")
+            if separator and size.isdigit():
+                self.error_size = int(size)
+                self.pending = tail
+        if self.error_size is not None:
+            if self.closed or self.error_complete:
+                self.message = self.received_error()
+        elif self.closed or self.ready_complete:
+            self.message = self.pending.decode("utf-8", errors="replace").strip()
+        return True
+
+
+def _signal_starting_daemon(first_pid: int, signum: int) -> None:
+    """Signal the detached session or its still-attached fork child."""
+
+    try:
+        os.killpg(first_pid, signum)
+    except ProcessLookupError:
+        # setsid() may not have run yet. Signal the intermediate child only
+        # if it is still ours. Retry the group in case setsid() raced us.
+        try:
+            reaped, _ = os.waitpid(first_pid, os.WNOHANG)
+        except ChildProcessError:
+            reaped = first_pid
+        if not reaped:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(first_pid, signum)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(first_pid, signum)
+
+
+def _starting_daemon_exited(pid: int) -> bool:
+    fields = _process_stat_fields(pid)
+    return fields[0] in {"Z", "X"} if fields is not None else not _pid_is_alive(pid)
+
+
+def _wait_for_daemon_exit(
+    first_pid: int, startup: _DaemonStartup, timeout: float, *, wait_for_group: bool,
+) -> bool:
+    deadline = time.monotonic() + timeout
+    while True:
+        with contextlib.suppress(ChildProcessError):
+            os.waitpid(first_pid, os.WNOHANG)
+        if startup.pid is None:
+            exited = startup.closed
+        else:
+            try:
+                exited = os.getpgid(startup.pid) != first_pid or _starting_daemon_exited(startup.pid)
+            except ProcessLookupError:
+                exited = True
+        if exited:
+            if not wait_for_group:
+                return True
+            try:
+                os.killpg(first_pid, 0)
+            except ProcessLookupError:
+                return True
+            except PermissionError:
+                pass
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if startup.closed:
+            time.sleep(min(0.05, remaining))
+        else:
+            startup.poll(min(0.05, remaining))
+
+
+def _cancel_daemon_start(first_pid: int, startup: _DaemonStartup) -> bool:
+    """Stop the startup group and check the daemon's exit on a bounded wait."""
+
+    try:
+        with contextlib.suppress(OSError):
+            _signal_starting_daemon(first_pid, signal.SIGTERM)
+            if _wait_for_daemon_exit(first_pid, startup, 1.0, wait_for_group=True):
+                return True
+        _signal_starting_daemon(first_pid, signal.SIGKILL)
+        # The group may retain zombies even after SIGKILL. Confirm the daemon
+        # itself has exited and let ordinary startup handle any stale files.
+        return _wait_for_daemon_exit(first_pid, startup, 2.0, wait_for_group=False)
+    except OSError:
+        return False
+    finally:
+        _reap_with_deadline(first_pid, time.monotonic() + 0.2)
 
 
 def _abspath_user(path: str) -> str:
@@ -4468,47 +4635,76 @@ def _daemonize(
     read_fd = _move_fd_above_stdio(read_fd)
     write_fd = _move_fd_above_stdio(write_fd)
     start_timeout = _daemon_start_timeout()
-    first_pid = os.fork()
-    if first_pid > 0:
-        os.close(write_fd)
-        # Bound the wait: a child that stalls before exec (the very hazard this
-        # design guards against) must not hang the CLI without a diagnostic.
-        deadline = time.monotonic() + start_timeout
-        chunks: list[bytes] = []
-        timed_out = False
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
-            if not select.select([read_fd], [], [], remaining)[0]:
-                timed_out = True
-                break
-            chunk = os.read(read_fd, 4096)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            if b"\n" in chunk:
-                break
-        os.close(read_fd)
-        # The intermediate child only setsid()s and forks, but that fork runs
-        # os.register_at_fork handlers installed by the ML runtimes; bound this
-        # wait too so the same stall cannot hang the CLI after the select gave up.
-        _reap_with_deadline(first_pid, deadline)
-        if timed_out:
-            return True, None, (
-                f"TIMEOUT:daemon did not report readiness within "
-                f"{start_timeout:g}s. It may still be loading; check with "
-                f"'vpmdk status' and shut it down with 'vpmdk stop' if unwanted"
-            )
-        return True, None, b"".join(chunks).decode("utf-8", errors="replace").strip()
+    stop_signal: int | None = None
 
+    def record_signal(signum: int, _frame: Any) -> None:
+        nonlocal stop_signal
+        if stop_signal is None:
+            stop_signal = signum
+
+    with _launcher_signal_handlers(record_signal):
+        try:
+            first_pid = os.fork()
+        except OSError:
+            os.close(read_fd)
+            os.close(write_fd)
+            raise
+        if first_pid > 0:
+            os.close(write_fd)
+            # Poll the flag as well as the pipe. CPython retries an interrupted
+            # select() when the signal handler returns normally.
+            deadline = time.monotonic() + start_timeout
+            startup = _DaemonStartup(read_fd)
+            timed_out = False
+            try:
+                while stop_signal is None and startup.message is None and not startup.closed:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    if (
+                        not startup.poll(min(0.2, remaining))
+                        and startup.pid is not None
+                        and _starting_daemon_exited(startup.pid)
+                        # A final notification may have arrived just before exit.
+                        and not startup.poll(0)
+                    ):
+                        startup.message = (
+                            startup.received_error() or "ERROR:daemon exited before reporting readiness"
+                        )
+                startup_reported = startup.error_complete or startup.ready_complete
+                if stop_signal is None:
+                    _reap_with_deadline(first_pid, deadline, cancelled=lambda: stop_signal is not None)
+                elif startup_reported:
+                    _reap_with_deadline(first_pid, min(deadline, time.monotonic() + 0.2))
+                if stop_signal is not None and not startup_reported:
+                    stopped = _cancel_daemon_start(first_pid, startup)
+                    # EOF during cancellation can also populate a partial error message.
+                    if not startup.error_complete:
+                        raise _DaemonStartCancelled(stop_signal, stopped)
+            finally:
+                os.close(read_fd)
+            message = startup.message or startup.received_error()
+            if timed_out and message is None:
+                return True, None, (
+                    f"TIMEOUT:daemon did not report readiness within "
+                    f"{start_timeout:g}s. It may still be loading; check with "
+                    f"'vpmdk status' and shut it down with 'vpmdk stop' if unwanted"
+                )
+            return True, None, message or ""
+
+    if stop_signal is not None:
+        os._exit(128 + stop_signal)
     os.close(read_fd)
     try:
         os.setsid()
         second_pid = os.fork()
         if second_pid > 0:
             os._exit(0)
+        # The final daemon may reparent before the launcher cancels. Publish
+        # its PID before exec so the launcher can verify its own daemon exited.
+        with contextlib.suppress(BrokenPipeError):
+            os.write(write_fd, f"PID:{os.getpid()}\n".encode("ascii"))
         # No umask override: the log, socket, pidfile and socket directory all
         # set explicit modes, and forcing 0o077 here would leak into every
         # calculation the resident server writes (0600 OUTCAR/CONTCAR/...).
@@ -4582,12 +4778,7 @@ def _daemonize(
         # user's terminal and returning 1 up through main().
         try:
             with contextlib.suppress(Exception):
-                os.write(
-                    write_fd,
-                    _encode_utf8_lenient(f"ERROR:{type(exc).__name__}: {exc}\n"),
-                )
-            with contextlib.suppress(Exception):
-                os.close(write_fd)
+                _write_daemon_startup_error(write_fd, f"{type(exc).__name__}: {exc}")
         finally:
             os._exit(1)
 
@@ -4652,17 +4843,16 @@ def _serve_cli_inner(args) -> int:
     # printed to the (redirected) stderr would surface as "readiness pipe
     # closed" with no cause.
     daemon_notify_fd: int | None = getattr(args, "daemon_notify_fd", None)
+    if daemon_notify_fd is not None:
+        os.set_inheritable(daemon_notify_fd, False)
     already_daemonized = daemon_notify_fd is not None
     daemon_child = already_daemonized
 
     def report_error(message: str) -> int:
         nonlocal daemon_notify_fd
         if daemon_notify_fd is not None:
-            try:
-                os.write(daemon_notify_fd, _encode_utf8_lenient(f"ERROR:{message}\n"))
-                os.close(daemon_notify_fd)
-            except OSError:
-                pass
+            with contextlib.suppress(OSError):
+                _write_daemon_startup_error(daemon_notify_fd, message)
             daemon_notify_fd = None
         print(f"Error: {message}", file=sys.stderr)
         return 1
@@ -4730,6 +4920,10 @@ def _serve_cli_inner(args) -> int:
             is_parent, daemon_notify_fd, message = _daemonize(
                 log_file, exec_argv, refuse_symlink=args.log_file is None
             )
+        except _DaemonStartCancelled as exc:
+            with contextlib.suppress(OSError):
+                print(f"Error: {exc}", file=sys.stderr)
+            return 128 + exc.signum
         except OSError as exc:
             return report_error(f"unable to daemonize: {exc}")
         if is_parent:
@@ -4889,10 +5083,7 @@ def _serve_cli_inner(args) -> int:
             )
 
     if daemon_notify_fd is not None:
-        try:
-            os.write(daemon_notify_fd, _encode_utf8_lenient(f"ERROR:{error}\n"))
-            os.close(daemon_notify_fd)
-        except OSError:
-            pass
+        with contextlib.suppress(OSError):
+            _write_daemon_startup_error(daemon_notify_fd, error)
     print(f"Error: {error}", file=sys.stderr)
     return finish(1)

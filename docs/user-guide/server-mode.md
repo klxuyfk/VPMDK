@@ -138,7 +138,13 @@ vpmdk serve [--dir DIR] [--bcar PATH] [--socket PATH]
 Without either file, the server warns and uses the normal CHGNet default.
 `--idle-timeout` releases an abandoned resident model after an idle period.
 Daemon mode writes lifecycle output to `<socket>.log` unless `--log-file`
-is supplied.
+is supplied. Sending `SIGTERM` or `SIGINT` (Ctrl-C) to the launcher while it
+waits for readiness requests best-effort cancellation. The launcher signals
+the daemon's process group, then uses `SIGKILL` if needed after a short wait.
+A cancelled launcher returns 143 for `SIGTERM` or 130 for `SIGINT` and may
+report that the daemon is still shutting down.
+The next start handles stale endpoint files. Once the server is ready,
+send `SIGTERM` to the server PID reported by `vpmdk status` to drain accepted work.
 
 ### `run`
 
