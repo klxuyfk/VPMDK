@@ -36,9 +36,15 @@ VPMDK is an independent project with no affiliation with VASP Software GmbH.
 
 ## Supported Backends
 
-Force-field backends include CHGNet, MatGL, MACE, ALIGNN, MatterSim, SevenNet,
-and ORB. See the [force-field backend table](https://klxuyfk.github.io/VPMDK/reference/backends/#force-field-backends)
-for the full list and model defaults.
+Force-field backends are CHGNet, ALIGNN-FF, MatGL / M3GNet, MACE, MACE-SOYO,
+Prophet, MatterSim, Matlantis, Eqnorm, MatRIS, AlphaNet, HIENet, Nequix,
+SevenNet / FlashTP, BAM-MP-core / BAM-MP-DeNS, BAM-V2, HyFF, Mena-LAM-6,
+Möbius OAM, ILMlip, NequIP, Allegro, ORB, UPET, TACE, EquFlash / EquFlashV2,
+EquiformerV3, FAIRChem v1/OCP and v2 (including UMA and eSEN), GRACE, and
+DeePMD-kit.
+
+See the [force-field backend table](https://klxuyfk.github.io/VPMDK/reference/backends/#force-field-backends)
+for default models, `MODEL` settings, and aliases.
 
 Backends and weights have their own terms, including noncommercial licenses
 listed in the [backend license reference](https://klxuyfk.github.io/VPMDK/reference/backends/#backend-and-model-licenses).
