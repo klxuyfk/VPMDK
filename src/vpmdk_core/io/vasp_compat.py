@@ -1012,18 +1012,18 @@ def _append_outcar_compat_step(
             )
         handle.write("  FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)\n")
         handle.write("  ---------------------------------------------------\n")
-        handle.write(f"  free  energy   TOTEN  = {potential_energy:16.8f} eV\n")
+        handle.write(f"  free  energy   TOTEN  = {potential_energy:18.8f} eV\n")
         # VASP leaves one blank line here; ASE reads energy(sigma->0) from the
         # 4th line after the header and otherwise hit 'kinetic energy EKIN'.
         handle.write("\n")
         handle.write(
-            f"  energy  without entropy= {potential_energy:16.8f}  "
-            f"energy(sigma->0) = {potential_energy:16.8f}\n"
+            f"  energy  without entropy={potential_energy:18.8f}  "
+            f"energy(sigma->0) ={potential_energy:18.8f}\n"
         )
-        handle.write(f"  kinetic energy EKIN    = {kinetic_energy:16.8f} eV\n")
-        handle.write(f"  nose potential         = {thermostat_potential:16.8f} eV\n")
-        handle.write(f"  nose kinetic           = {thermostat_kinetic:16.8f} eV\n")
-        handle.write(f"  total energy ETOTAL    = {total_energy:16.8f} eV\n\n")
+        handle.write(f"  kinetic energy EKIN   = {kinetic_energy:16.6f}\n")
+        handle.write(f"  nose potential ES     = {thermostat_potential:16.6f}\n")
+        handle.write(f"  nose kinetic   EPS    = {thermostat_kinetic:16.6f}\n")
+        handle.write(f"  total energy   ETOTAL = {total_energy:16.6f} eV\n\n")
         if pstress_kbar:
             # main.F FORMAT 7264: VASP adds PSTRESS*V to TOTEN and prints it.
             handle.write(
