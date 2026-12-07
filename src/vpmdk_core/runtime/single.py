@@ -504,6 +504,11 @@ def run_force_constants(
 
     root = _root()
     _validate_nfree(nfree)
+    if ibrion == 6 and isif is not None and isif >= 3:
+        print(
+            "Warning: IBRION=6 with ISIF>=3 writes force constants only. "
+            "VPMDK does not calculate elastic constants."
+        )
     atoms.calc = root._resolve_calculator(calculator)
     recorder = root._initialize_vasp_compat_outputs(
         atoms,
