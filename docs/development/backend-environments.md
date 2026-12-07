@@ -129,19 +129,30 @@ introduced the three-body parent-bond fix used to train these versions.
 See the [PBE checkpoint revision](https://huggingface.co/materialyze/M3GNet-PES-MatPES-PBE-2025.2/commit/a972e0dd982eaf2a4cf1e5c8de2c9e78c0013f72)
 and [r2SCAN manifest](https://huggingface.co/materialyze/M3GNet-PES-MatPES-r2SCAN-2025.2/blob/main/model.json).
 Earlier MatGL releases can produce incorrect results with those weights.
+With MatGL 4.0.3, the Si energy from the default PBE checkpoint differed
+from the result with the three-body fix by about 0.94 eV/atom.
+
+Install PyTorch first from the CPU index or from a CUDA index compatible with
+your GPU driver. See the [PyTorch wheel indexes](https://pytorch.org/get-started/previous-versions/).
 
 ```bash
+PYTORCH_INDEX=https://download.pytorch.org/whl/cpu
+# Example for a driver compatible with CUDA 12.8:
+# PYTORCH_INDEX=https://download.pytorch.org/whl/cu128
+python -m pip install "torch==2.8.0" --index-url "${PYTORCH_INDEX}"
 python -m pip install "matgl==4.1.4" "torch-geometric==2.8.1"
 ```
 
-The tested CPU stack used Python 3.13, PyTorch 2.8.0, ASE 3.27.0, and the
-versions above. On a displaced and strained two-atom diamond Si cell,
-VPMDK's default load path agreed with MatGL's ASE calculator on energy,
-forces, and the full stress tensor with `MODEL` omitted. The integration check
-runs with real pymatgen in a subprocess. Enable it with:
+With Python 3.12, MatGL 4.1.4, PyTorch 2.8.0, and PyTorch Geometric 2.8.1,
+VPMDK with `MODEL` omitted agreed with MatGL's ASE calculator on CPU and GPU
+for single-point calculations, relaxations, and MD. MatGL 4.2.0 gave the same
+results. A separate CPU check with Python 3.13, PyTorch 2.8.0, and ASE 3.27.0
+also matched energies, forces, and the full stress tensor on a displaced and
+strained diamond Si cell. The integration check runs with real pymatgen in a
+subprocess. Enable it with the following command.
 
 ```bash
-VPMDK_TEST_MATGL_DEFAULT=1 pytest -m integration -k matgl_default_cpu_matches_ase
+VPMDK_TEST_MATGL_DEFAULT=1 python -m pytest -m integration -k matgl_default_cpu_matches_ase
 ```
 
 For reproducible runs, download the linked
