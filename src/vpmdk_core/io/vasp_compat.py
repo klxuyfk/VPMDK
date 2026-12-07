@@ -15,7 +15,8 @@ from itertools import groupby
 from typing import Any, List
 
 import numpy as np
-from ase import Atoms
+from ase import Atoms, units
+from ase.constraints import FixAtoms, FixCartesian, FixScaled
 from ase.data import atomic_masses, atomic_numbers
 
 from ..settings.incar import SUPPORTED_INCAR_TAGS, _raw_incar_assignments
@@ -259,7 +260,7 @@ class _VaspCompatRecorder:
     started_at: float = field(default_factory=time.perf_counter)
     previous_energy: float | None = None
     steps: List[_VasprunStep] = field(default_factory=list)
-    force_constants: list[list[list[list[float]]]] | None = None
+    hessian: np.ndarray | None = None
 
 
 @dataclass
@@ -1321,11 +1322,16 @@ def _build_atominfo_xml(parent, symbols: List[str]) -> None:
         ET.SubElement(row, "c").text = f"PAW_PBE {symbol}"
 
 
+def _vasp_element_masses(symbols: list[str]) -> list[float]:
+    numbers = [atomic_numbers.get(symbol, 0) for symbol in symbols]
+    return [float(atomic_masses[number]) if number > 0 else 1.0 for number in numbers]
+
+
 def _mass_normalized_hessian(
     force_constants: np.ndarray,
     symbols: list[str],
 ) -> np.ndarray:
-    """Return VASP-style mass-normalized Hessian from force constants."""
+    """Return a symmetric VASP-style mass-normalized Hessian."""
 
     fc = np.asarray(force_constants, dtype=float)
     num_atoms = len(symbols)
@@ -1336,11 +1342,7 @@ def _mass_normalized_hessian(
             f"{expected_shape}, got {fc.shape}."
         )
 
-    masses = []
-    for symbol in symbols:
-        atomic_number = atomic_numbers.get(symbol, 0)
-        masses.append(float(atomic_masses[atomic_number]) if atomic_number > 0 else 1.0)
-
+    masses = _vasp_element_masses(symbols)
     hessian = np.zeros((num_atoms * 3, num_atoms * 3), dtype=float)
     for i in range(num_atoms):
         for j in range(num_atoms):
@@ -1348,22 +1350,60 @@ def _mass_normalized_hessian(
             hessian[i * 3 : (i + 1) * 3, j * 3 : (j + 1) * 3] = (
                 -fc[i, j] / scale
             )
-    return hessian
+    return (hessian + hessian.T) * 0.5
 
 
 def _append_dynmat_xml(parent, recorder: _VaspCompatRecorder) -> None:
     """Append VASP-like dynamical-matrix data for phonopy ``--fc`` parsing."""
 
-    if recorder.force_constants is None:
+    if recorder.hessian is None:
         return
-    hessian = _mass_normalized_hessian(
-        np.asarray(recorder.force_constants, dtype=float),
-        recorder.symbols,
-    )
     dynmat = ET.SubElement(parent, "dynmat")
     varray = ET.SubElement(dynmat, "varray", {"name": "hessian"})
-    for row in hessian:
+    for row in recorder.hessian:
         ET.SubElement(varray, "v").text = " ".join(f"{value:18.10f}" for value in row)
+
+
+def _append_outcar_vibrations(atoms: Atoms, hessian: np.ndarray) -> None:
+    """Print normal modes for the free Cartesian components of the Hessian."""
+
+    free = np.ones((len(atoms), 3), dtype=bool)
+    for constraint in atoms.constraints:
+        if isinstance(constraint, FixAtoms):
+            free[constraint.get_indices()] = False
+        elif isinstance(constraint, (FixCartesian, FixScaled)):
+            # VASP finite differences interpret selective-dynamics flags as
+            # Cartesian components, including on non-orthogonal cells.
+            free[constraint.get_indices()] &= ~constraint.mask
+    free_components = free.ravel()
+    if not free_components.all():
+        hessian = hessian[np.ix_(free_components, free_components)]
+    # The XML Hessian is the negative of the usual dynamical matrix. Ascending
+    # eigenvalues therefore give real frequencies in descending order first.
+    eigenvalues, eigenvectors = np.linalg.eigh(hessian)
+    thz = np.sqrt(np.abs(eigenvalues)) * (1000.0 * units.fs / (2.0 * np.pi))
+    mev = thz * (1e15 * units._hplanck / units._e)
+    positions = atoms.get_positions()
+    vector = np.zeros((len(atoms), 3))
+    with open("OUTCAR", "a", encoding="utf-8") as handle:
+        handle.write(" \n Eigenvectors and eigenvalues of the dynamical matrix\n")
+        handle.write(" ----------------------------------------------------\n \n \n")
+        for index, (value, frequency, energy) in enumerate(zip(eigenvalues, thz, mev)):
+            label = "f/i=" if value > 0.0 else "f  ="
+            handle.write(
+                f"{index + 1:4d} {label}{frequency:12.6f} THz "
+                f"{2.0 * np.pi * frequency:12.6f} 2PiTHz"
+                f"{energy / (1000.0 * units.invcm):12.6f} cm-1 {energy:12.6f} meV\n"
+            )
+            handle.write("             X         Y         Z           dx          dy          dz\n")
+            vector[free] = eigenvectors[:, index]
+            for (x, y, z), displacement, free_axes in zip(positions, vector, free):
+                components = "".join(
+                    f"{value:12.6f}" if is_free else f"{0:12d}"
+                    for value, is_free in zip(displacement, free_axes)
+                )
+                handle.write(f"{x:14.6f}{y:10.6f}{z:10.6f} {components}  \n")
+            handle.write(" \n")
 
 
 def _append_scstep_xml(parent, step: _VasprunStep) -> None:

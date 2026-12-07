@@ -7,6 +7,7 @@ import sys
 import numpy as np
 
 from ..compat.vasp import VaspCompatConfig, VaspSinglePointConfig
+from ..io.vasp_compat import _append_outcar_vibrations, _mass_normalized_hessian
 from ..models import SinglePointConfig
 from ..observers import PrintProgressObserver, VaspCompatObserver
 
@@ -547,8 +548,10 @@ def run_force_constants(
             displacement=displacement,
             nfree=nfree,
         )
-    recorder.force_constants = force_constants.tolist()
+    hessian = _mass_normalized_hessian(force_constants, recorder.symbols)
+    recorder.hessian = hessian
     root._write_vasprun_xml(recorder, atoms)
+    _append_outcar_vibrations(atoms, hessian)
     root._append_outcar_footer(recorder)
     root._write_vasp_structure("CONTCAR", atoms, direct=True)
-    return np.asarray(recorder.force_constants, dtype=float)
+    return force_constants

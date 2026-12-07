@@ -52,6 +52,8 @@ _POTCAR_TITLE_SUFFIXES = {
 SCENARIOS = {
     # Single point: the minimal, most common request.
     "single-point": {"NSW": "0", "IBRION": "-1"},
+    "force-constants": {"NSW": "1", "IBRION": "5", "POTIM": "0.015", "NFREE": "2"},
+    "force-constants-selective": {"NSW": "1", "IBRION": "5", "POTIM": "0.015", "NFREE": "2"},
     **{name: {"NSW": "0", "IBRION": "-1"} for name in _KPOINTS_LABELS},
     **{name: {"NSW": "0", "IBRION": "-1"} for name in _POTCAR_TITLE_SUFFIXES},
     "system-title-iteration": {"NSW": "0", "IBRION": "-1", "SYSTEM": "Cu Iteration 5"},
@@ -109,7 +111,7 @@ def test_artifacts_read_back_through_real_consumers(tmp_path: Path, scenario: st
 
 
 def _prepare(workdir: Path, scenario: str) -> None:
-    if scenario == "selective-dynamics":
+    if scenario in {"selective-dynamics", "force-constants-selective"}:
         poscar = (
             "Cu4 selective\n"
             "1.0\n"
@@ -187,7 +189,7 @@ def _check_roundtrip(workdir: Path, scenario: str) -> None:
     from ase.calculators.lj import LennardJones
 
     _prepare(workdir, scenario)
-    natoms = 4 if scenario == "selective-dynamics" else 2
+    natoms = 4 if scenario in {"selective-dynamics", "force-constants-selective"} else 2
     vpmdk.run_workdir(
         str(workdir), calculator=LennardJones(sigma=2.0, epsilon=0.1, rc=6.0)
     )
@@ -211,7 +213,10 @@ def _check_roundtrip(workdir: Path, scenario: str) -> None:
     assert len(final) == natoms
     final_energy = final.get_potential_energy()
     assert np.isfinite(final_energy)
-    forces = final.get_forces()
+    # Force-constant runs record raw forces. ASE's readers may reattach
+    # different constraint objects, so compare the forces in the files directly.
+    apply_constraints = not scenario.startswith("force-constants")
+    forces = final.get_forces(apply_constraint=apply_constraints)
     assert forces.shape == (natoms, 3)
     assert np.all(np.isfinite(forces))
 
@@ -248,6 +253,26 @@ def _check_roundtrip(workdir: Path, scenario: str) -> None:
     outcar_energies = _outcar_energies(workdir / "OUTCAR")
     assert len(outcar_energies) == steps, (len(outcar_energies), steps)
     assert abs(outcar_energies[-1] - final_energy) < 1e-5
+    outcar_text = (workdir / "OUTCAR").read_text()
+    toten_fields = re.findall(r"^  free  energy   TOTEN  = (.+) eV$", outcar_text, re.M)
+    assert len(toten_fields) == steps
+    assert all(len(field) == 18 for field in toten_fields)
+    entropy_fields = re.findall(r"^  energy  without entropy=(.+)  energy\(sigma->0\) =(.+)$", outcar_text, re.M)
+    assert len(entropy_fields) == steps
+    assert all(len(field) == 18 for pair in entropy_fields for field in pair)
+    if scenario.startswith("md"):
+        for label, suffix in (
+            ("kinetic energy EKIN   ", ""),
+            ("nose potential ES     ", ""),
+            ("nose kinetic   EPS    ", ""),
+            ("total energy   ETOTAL ", " eV"),
+        ):
+            lines = re.findall(rf"^  {label}= (.+){suffix}$", outcar_text, re.M)
+            assert len(lines) == steps and all(len(field) == 16 for field in lines)
+    if scenario.startswith("force-constants"):
+        assert "Eigenvectors after division by SQRT(mass)" not in outcar_text
+        free_dofs = 8 if scenario == "force-constants-selective" else 3 * natoms
+        assert len(re.findall(r"^\s+\d+ (?:f  =|f/i=)", outcar_text, re.M)) == free_dofs
 
     # --- OUTCAR through ASE's and pymatgen's readers ---
     from pymatgen.io.vasp.outputs import Outcar
@@ -257,12 +282,11 @@ def _check_roundtrip(workdir: Path, scenario: str) -> None:
     outcar_final = outcar_images[-1]
     assert outcar_final.get_chemical_symbols() == final.get_chemical_symbols()
     assert abs(outcar_final.get_potential_energy() - final_energy) < 1e-5
-    assert np.allclose(outcar_final.get_forces(), forces, atol=1e-6)
+    assert np.allclose(outcar_final.get_forces(apply_constraint=apply_constraints), forces, atol=1e-6)
     assert np.allclose(outcar_final.cell.array, final.cell.array, atol=1e-6)
     pmg_outcar = Outcar(str(workdir / "OUTCAR"))
     assert abs(float(pmg_outcar.final_energy) - final_energy) < 1e-5
     if scenario in _KPOINTS_LABELS:
-        outcar_text = (workdir / "OUTCAR").read_text()
         assert "k-points in reciprocal lattice and weights: Gamma" in outcar_text
         assert _KPOINTS_LABELS[scenario] not in outcar_text
     if scenario == "ignored-polarization":
