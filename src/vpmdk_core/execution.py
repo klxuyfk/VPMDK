@@ -41,15 +41,17 @@ def _build_result(atoms, calculator, potential_energy: float) -> CalculationResu
     )
 
 
-def _wrap_atoms_preserving_calculator_cache(atoms) -> None:
+def _wrap_atoms_preserving_calculator_cache(
+    atoms, *, integration_positions: np.ndarray | None = None
+) -> None:
     """Wrap periodic positions, preserving only a known-invariant ASE result.
 
     ASE calculators remember a copy of the coordinates used for their latest
     result and compare that copy with ``atoms`` on every property read.  A
     periodic wrap changes Cartesian coordinates by lattice vectors, so the
-    exact comparison normally triggers another backend calculation.  For the
-    official Matlantis calculator, whose PFP result is periodic-image
-    invariant, move its cached coordinate snapshot by the same translations.
+    exact comparison normally triggers another backend calculation. Move the
+    cached coordinate snapshot by the same translations for built-in force
+    fields, which are invariant under periodic-image translations.
 
     Other calculators keep the conservative behavior unless they explicitly
     opt in with ``_vpmdk_periodic_translation_invariant = True``.  This matters
@@ -106,6 +108,13 @@ def _wrap_atoms_preserving_calculator_cache(atoms) -> None:
         # A nonstandard calculator owns its cache representation.  Recomputing
         # is slower but safe, while guessing how to mutate it is not.
         return
+
+    # ASE's Nose-Hoover integrator keeps its own positions and copies them
+    # back to Atoms before querying forces. Keep that copy in the same image.
+    if isinstance(integration_positions, np.ndarray) and np.array_equal(
+        integration_positions, before_positions
+    ):
+        integration_positions[:] = after_positions
 
 
 def execute_single_point(
@@ -504,10 +513,16 @@ def execute_md(
             config.thermostat_kwargs,
         )
         recorded_steps: list[RunStep] = []
+        nose_hoover_class = root.NoseHooverChainNVT
+        uses_nose_hoover = isinstance(nose_hoover_class, type) and isinstance(
+            dyn, nose_hoover_class
+        )
 
         for step_index in range(1, config.steps + 1):
             dyn.run(1)
-            _wrap_atoms_preserving_calculator_cache(atoms)
+            _wrap_atoms_preserving_calculator_cache(
+                atoms, integration_positions=getattr(dyn, "_q", None) if uses_nose_hoover else None
+            )
             potential_energy = float(atoms.get_potential_energy())
             kinetic_energy = root._extract_numeric_attribute(atoms, ("get_kinetic_energy",))
             thermostat_potential, thermostat_kinetic = root._thermostat_energy_terms(dyn)

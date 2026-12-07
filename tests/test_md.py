@@ -290,6 +290,64 @@ def test_md_wrap_preserves_equivalent_periodic_calculator_results(
     assert np.all(scaled[:, atoms.get_pbc()] < 1.0)
 
 
+@pytest.mark.parametrize("thermostat", ["nve", "nose-hoover"])
+def test_named_backend_md_reuses_results_across_periodic_wrap(monkeypatch, thermostat):
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from vpmdk_core import execution
+    from vpmdk_core.observers import RunObserver
+
+    class PeriodicCalculator(Calculator):
+        implemented_properties = ["energy", "forces", "stress"]
+
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            self.calls += 1
+            phase = atoms.positions * (2 * np.pi / 4)
+            self.results = {
+                "energy": float(np.cos(phase).sum()),
+                "forces": (2 * np.pi / 4) * np.sin(phase),
+                "stress": np.diag(np.cos(phase).sum(axis=0)),
+            }
+
+    class Trajectory(RunObserver):
+        def __init__(self):
+            self.frames = []
+
+        def on_step(self, atoms, step, context):
+            self.frames.append(atoms.get_scaled_positions(wrap=True))
+
+    def initialize(atoms, _temperature):
+        atoms.set_velocities([[-0.2, 0.0, 0.0], [0.2, 0.0, 0.0]])
+
+    monkeypatch.setattr(vpmdk, "_thermalize_momenta", initialize)
+    monkeypatch.setattr(vpmdk, "_build_mace_calculator", lambda tags: PeriodicCalculator())
+    initial = Atoms("Al2", positions=[[0.005, 0, 0], [2, 2, 2]], cell=[4.] * 3, pbc=True)
+    backend = vpmdk.BackendConfig(mlp="MACE", device="cpu")
+    config = vpmdk.MDConfig(steps=4, temperature=300.0, thermostat=thermostat)
+    wrapped_frames = Trajectory()
+    wrapped = vpmdk.md(initial.copy(), backend, config=config, observer=wrapped_frames)
+
+    monkeypatch.setattr(
+        execution, "_wrap_atoms_preserving_calculator_cache", lambda atoms, **kwargs: None
+    )
+    unwrapped_frames = Trajectory()
+    unwrapped = vpmdk.md(initial.copy(), backend, config=config, observer=unwrapped_frames)
+
+    assert unwrapped.atoms.positions[0, 0] < 0 < wrapped.atoms.positions[0, 0]
+    assert wrapped.calculator.calls == unwrapped.calculator.calls == config.steps + 1
+    np.testing.assert_allclose(wrapped_frames.frames, unwrapped_frames.frames, atol=1e-12)
+    assert [step.potential_energy for step in wrapped.steps] == pytest.approx(
+        [step.potential_energy for step in unwrapped.steps], abs=1e-12,
+    )
+    np.testing.assert_allclose(wrapped.forces, unwrapped.forces, atol=1e-12)
+    np.testing.assert_allclose(wrapped.stress, unwrapped.stress, atol=1e-12)
+
+
 def test_md_wrap_recalculates_absolute_coordinate_calculator(
     tmp_path, monkeypatch
 ):

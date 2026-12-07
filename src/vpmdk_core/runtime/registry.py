@@ -115,6 +115,16 @@ def _attach_fallback_calculator(calculator, bcar_tags: Dict[str, str]):
 def _build_calculator_from_tags(bcar_tags: Dict[str, str], *, structure=None):
     """Return ASE calculator based on BCAR tags."""
 
+    calculator = _construct_calculator_from_tags(bcar_tags, structure=structure)
+    resolved = _root()._resolve_calculator(calculator)
+    try:
+        resolved._vpmdk_periodic_translation_invariant = True
+    except (AttributeError, TypeError):
+        pass
+    return calculator
+
+
+def _construct_calculator_from_tags(bcar_tags: Dict[str, str], *, structure=None):
     root = _root()
     mlp = root._resolve_mlp_tag(bcar_tags)
     if mlp in root._SIMPLE_CALCULATORS:
