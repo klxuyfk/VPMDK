@@ -12,6 +12,8 @@ focused on package metadata, the main README, and runnable examples.
   Core installation, backend packages, and environment setup patterns.
 - [CLI Workflows](user-guide/cli-workflows.md)
   VASP-style inputs, execution modes, outputs, NEB handling, and compatibility behavior.
+- [FAQ](user-guide/faq.md)
+  Common questions about input reuse, output compatibility, and model use.
 - [Server Mode](user-guide/server-mode.md)
   Optional resident calculators for high-throughput local batches, including
   lifecycle, GPU/scheduler operation, troubleshooting, and configuration safety.

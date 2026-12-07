@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Match VASP's fixed-width OUTCAR energy fields, including the 18-character `TOTEN` field.
+- Remove center-of-mass drift from generated MD velocities while preserving the sampled kinetic temperature when internal motion remains.
+- Use complete Cartesian POSCAR velocity blocks with at least one nonzero component in CLI and resident MD. Report why a supplied block falls back to `TEBEG`.
+- Ignore POSCAR velocities outside MD and omit them from CONTCAR.
+- Write frequencies and eigenvectors for free Cartesian components in OUTCAR for `IBRION=5`–`8`, while retaining the full Hessian in `vasprun.xml` for phonopy.
+- Use the same symmetric Hessian for the `vasprun.xml` `dynmat` block and OUTCAR vibrational modes.
+- Reuse periodic force-field results after wrapping atoms during MD.
+- Warn that `IBRION=6` with `ISIF>=3` computes force constants without calculating elastic constants.
+
 - Added HyFF, Mena-LAM-6, Möbius, BAM-V2 (PyTorch), and ILMlip force-field
   integrations for CLI, resident-server, and Python API use. `MENA_LOT` selects
   Mena's level of theory and `BAM_V2_EDGE_CHUNK` sets the BAM-V2 edge chunk size.

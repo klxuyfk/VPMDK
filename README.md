@@ -9,6 +9,8 @@ interatomic potentials such as CHGNet, MACE, SevenNet, and ORB from VASP-style
 selects the backend and model. The CLI writes `OUTCAR`, `OSZICAR`, `CONTCAR`,
 and `vasprun.xml` for workflows that use those files.
 
+Use VPMDK when you already have a VASP-based workflow — input directories, job scripts, or tools that launch VASP or read its output files, such as USPEX, VTST scripts, and phonopy — and want to run it with a machine-learning potential instead of DFT, without rewriting it. It does not reproduce VASP's electronic structure: results are only as accurate as the chosen model, so check key values against DFT.
+
 ```bash
 python -m pip install vpmdk chgnet
 ```
@@ -34,14 +36,12 @@ VPMDK is an independent project with no affiliation with VASP Software GmbH.
 
 ## Supported Backends
 
-Force-field integrations include `CHGNET`, `MATGL` / `M3GNET`, `MACE`, `MACE_SOYO`, `PROPHET`,
-`ALIGNN` (ALIGNN-FF), `MATTERSIM`, `MATLANTIS`, `EQNORM`, `MATRIS`, `ALPHANET`, `HIENET`, `NEQUIX`,
-`SEVENNET`, `FLASHTP`, `BAM`, `BAM_V2`, `HYFF`, `MENA`, `MOBIUS`, `ILMLIP`,
-`NEQUIP`, `ALLEGRO`, `ORB`, `UPET`, `TACE`,
-`EQUFLASH`, `EQUIFORMER_V3`, `FAIRCHEM` (v1 and v2 paths, including `ESEN`),
-`GRACE`, and `DEEPMD` (including DPA-family checkpoints).
+Force-field backends include CHGNet, MatGL, MACE, ALIGNN, MatterSim, SevenNet,
+and ORB. See the [force-field backend table](https://klxuyfk.github.io/VPMDK/reference/backends/#force-field-backends)
+for the full list and model defaults.
 
-ILMlip code and weights use PolyForm-Noncommercial-1.0.0, and commercial use requires a separate upstream license.
+Backends and weights have their own terms, including noncommercial licenses
+listed in the [backend license reference](https://klxuyfk.github.io/VPMDK/reference/backends/#backend-and-model-licenses).
 
 Optional charge-density integrations include ChargE3Net, DeepDFT, and
 DeepCDP. Actual availability depends on the packages and model files installed
@@ -149,6 +149,7 @@ automated or shared-system workflow.
 - [Documentation index](https://klxuyfk.github.io/VPMDK/)
 - [Quick start](https://klxuyfk.github.io/VPMDK/getting-started/quickstart/)
 - [CLI workflows](https://klxuyfk.github.io/VPMDK/user-guide/cli-workflows/)
+- [FAQ](https://klxuyfk.github.io/VPMDK/user-guide/faq/)
 - [Python API](https://klxuyfk.github.io/VPMDK/user-guide/python-api/)
 - [Backend reference](https://klxuyfk.github.io/VPMDK/reference/backends/)
 - [Runnable examples](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md)

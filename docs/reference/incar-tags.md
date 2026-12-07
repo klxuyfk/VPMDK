@@ -98,6 +98,9 @@ several tags on one line separated by `;`, and values continued with a trailing
 
 For the `IBRION=5`/`6`/`7`/`8` force-constants compatibility path, see
 [VASP Force-Constants Compatibility](../development/force-constants.md).
+With `IBRION=6` and `ISIF>=3`, VPMDK warns and computes force constants
+without calculating elastic constants.
+`LPHON_DISPERSION` is unsupported and is ignored with a warning.
 
 ### Pressure and Energy Output
 
