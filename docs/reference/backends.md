@@ -190,8 +190,9 @@ stress block is omitted and a warning says so.
 Device handling is backend-specific:
 
 - most Torch-style backends use `DEVICE` directly
-- backends that call VPMDK's `_resolve_device()` helper prefer `cuda` when
-  `torch.cuda.is_available()` and `DEVICE` is omitted
+- backends that call VPMDK's `_resolve_device()` helper, including `HYFF`,
+  `MENA`, `MOBIUS`, `BAM_V2`, and `ILMLIP`, select `cuda` when `DEVICE`
+  is omitted and PyTorch reports that CUDA is available, or `cpu` otherwise
 - other backends, such as FAIRChem and ORB, pass the raw `DEVICE` value through
   and otherwise stay on the backend's own default device behavior
 - `NEQUIX_BACKEND=torch` supports explicit post-construction device transfer
@@ -421,9 +422,9 @@ HyFF Mat-Pro-V1.5 (`mat-pro`) and HyFF Mat-Flash-V1.5 (`mat-flash`) cover
 elements H through Pu. Upstream also provides molecular models and OMat
 variants with different energy reference conventions. Select a materials
 checkpoint for inorganic systems. The eager engine supports isolated or
-fully periodic structures. Stress requires full periodicity, including
-cells with vacuum used to model slabs. HyFF code and these weights use
-Apache-2.0.
+fully periodic structures. Stress requires full periodicity. For slabs, use
+full periodic boundary conditions with vacuum. HyFF code and these weights
+use Apache-2.0.
 Upstream GPU runs leave about 100 KB of generated code per process in the
 system temporary directory.
 
@@ -435,7 +436,8 @@ Install [Mena-Lab](https://github.com/iatecoding/mena-lab) using the
 Relative `MODEL` paths are resolved from the calculation directory for one-shot runs.
 `MLP=MENA-LAM-6` is an alias. The default `MENA_LOT=mp` selects the
 Materials Project PBE/PBE+U level. The upstream coordination rule decides
-when to apply +U.
+when to apply +U, so its assignments can differ from the Materials Project's
+composition-based +U assignments in MP2020.
 Full `MENA_LOT` keys such as `mp_pbeU` are case-sensitive. Short aliases
 such as `mp` are case-insensitive.
 The published checkpoint with `MENA_LOT=mp` covers H through Pu except Po, At,

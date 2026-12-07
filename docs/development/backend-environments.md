@@ -14,6 +14,8 @@ recipe uses a CUDA Torch wheel, choose a build that matches your hardware
 and driver, or use the PyTorch CPU wheel index for CPU-only setups. Run each
 recipe in its own activated environment with VPMDK installed. VPMDK supports
 Python 3.10 and newer. Optional packages may have higher minimum versions.
+The HyFF, Mena-LAM-6, Möbius OAM, BAM-V2, and ILMlip recipes were verified
+with Python 3.12.
 
 ## FAIRChem v1
 
@@ -274,6 +276,9 @@ declares a `device` argument receives the requested index directly.
 
 Requires Python 3.12 or newer.
 
+See the [BAM-V2 reference](../reference/backends.md#bam-v2) for model
+selection, boundary conditions, and licenses.
+
 VPMDK uses the PyTorch calculator. JAX is unnecessary for conversion and inference.
 
 ```bash
@@ -311,6 +316,9 @@ MODEL=/path/to/orb.ckpt
 
 Requires Python 3.11 or newer.
 
+See the [HyFF reference](../reference/backends.md#hyff) for model selection,
+boundary conditions, and licenses.
+
 ```bash
 python -m pip install 'torch==2.10.0' --index-url https://download.pytorch.org/whl/cu126
 python -m pip install 'torch==2.10.0' \
@@ -325,6 +333,9 @@ and copy it beside the checkpoint under the same stem. A named run places both
 `weights.safetensors` directly.
 
 ## Mena-LAM-6
+
+See the [Mena-LAM-6 reference](../reference/backends.md#mena-lam-6) for model
+selection, boundary conditions, and licenses.
 
 ```bash
 python -m pip install 'torch==2.14.1' --index-url https://download.pytorch.org/whl/cu126
@@ -344,6 +355,9 @@ Triton caches the compiled kernels in `~/.triton/cache` by default.
 
 ## Möbius OAM
 
+See the [Möbius OAM reference](../reference/backends.md#mobius-oam) for model
+selection, boundary conditions, and licenses.
+
 ```bash
 python -m pip install 'torch==2.10.0' --index-url https://download.pytorch.org/whl/cu126
 python -m pip install 'rune-mlff @ git+https://github.com/Jonsnow-willow/rune.git@7f2a36c643bb79149b4714c04263002b7aea5f92'
@@ -358,6 +372,9 @@ leave a zero-byte file even when `curl` exits successfully. The checkpoint is
 ## ILMlip
 
 Requires Python 3.12 or newer.
+
+See the [ILMlip reference](../reference/backends.md#ilmlip) for model selection,
+boundary conditions, and licenses.
 
 ```bash
 python -m pip install 'torch==2.14.1' --index-url https://download.pytorch.org/whl/cpu
