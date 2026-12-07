@@ -36,9 +36,12 @@ VPMDK is an independent project with no affiliation with VASP Software GmbH.
 
 Force-field integrations include `CHGNET`, `MATGL` / `M3GNET`, `MACE`, `MACE_SOYO`, `PROPHET`,
 `ALIGNN` (ALIGNN-FF), `MATTERSIM`, `MATLANTIS`, `EQNORM`, `MATRIS`, `ALPHANET`, `HIENET`, `NEQUIX`,
-`SEVENNET`, `FLASHTP`, `BAM`, `NEQUIP`, `ALLEGRO`, `ORB`, `UPET`, `TACE`,
+`SEVENNET`, `FLASHTP`, `BAM`, `BAM_V2`, `HYFF`, `MENA`, `MOBIUS`, `ILMLIP`,
+`NEQUIP`, `ALLEGRO`, `ORB`, `UPET`, `TACE`,
 `EQUFLASH`, `EQUIFORMER_V3`, `FAIRCHEM` (v1 and v2 paths, including `ESEN`),
 `GRACE`, and `DEEPMD` (including DPA-family checkpoints).
+
+ILMlip code and weights use PolyForm-Noncommercial-1.0.0, and commercial use requires a separate upstream license.
 
 Optional charge-density integrations include ChargE3Net, DeepDFT, and
 DeepCDP. Actual availability depends on the packages and model files installed

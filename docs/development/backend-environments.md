@@ -11,6 +11,110 @@ often the cleanest option, especially when mixing:
 
 Always align CUDA, PyTorch/JAX, and any compiled extension wheels.
 
+## Matbench Discovery backends
+
+These recipes use Python 3.12. HyFF requires Python 3.11 or newer. BAM-V2 and
+ILMlip require Python 3.12 or newer. VPMDK itself supports Python 3.10 and
+newer. Run each recipe in its own activated
+environment with VPMDK installed. Where a recipe shows a CUDA 12.6 Torch wheel, select a build
+that matches your hardware and driver or use the PyTorch CPU wheel index for
+CPU-only use. The [backend reference](../reference/backends.md#matbench-discovery-additions)
+maps each benchmark model to its `MODEL` value and explains PBC and license terms.
+
+### HyFF
+
+```bash
+python -m pip install 'torch==2.10.0' --index-url https://download.pytorch.org/whl/cu126
+python -m pip install 'torch==2.10.0' \
+  'hyff[ase] @ git+https://github.com/Tencent-Hunyuan/Hyra-results.git@0cbd49d2a1969b242c3ad647ab42394f1849c0f4#subdirectory=AI4Science/hyff'
+```
+
+Use `MODEL=mat-pro` or `MODEL=mat-flash` for upstream downloads. For local
+weights, find the JSON at `hyff.registry.PACKAGE_CHECKPOINTS/<name>/weights.json`
+and copy it beside the checkpoint under the same stem. A named run places both
+`weights.safetensors` and `weights.json` in `$HYFF_HOME/checkpoints/<name>/`
+(`HYFF_HOME` defaults to `~/.cache/hyff`). You can set `MODEL` to that cached
+`weights.safetensors` directly.
+
+### Mena-LAM-6
+
+```bash
+python -m pip install 'torch==2.14.1' --index-url https://download.pytorch.org/whl/cu126
+python -m pip install 'mena-lab @ git+https://github.com/iatecoding/mena-lab.git@1ec64b0bca34bbdf118c0226b082723ec3a5fdf4'
+curl --fail --location https://huggingface.co/iatecoding/Mena-LAM-6/resolve/main/mena-lam6-v1.pt -o mena-lam6-v1.pt
+```
+
+Place the checkpoint in the calculation directory for `MODEL=mena-lam6-v1.pt`,
+or set `MODEL` to its absolute path. The optional `ninja` package and a C++
+compiler enable the CPU Dual-CSR kernels. Ensure `ninja` is on `PATH` if installed.
+The initial CPU build took about 20–30 seconds. Use only trusted checkpoints.
+The upstream loader retries with ordinary pickle deserialization if it cannot
+load the file with `weights_only=True`. The tested checkpoint's SHA-256 is
+`3662302cab3a8689efeee36d75bb5dffbe92914342916fbb33e498fac2577a85`.
+The first CUDA calculation can spend 1–2 minutes on Triton JIT compilation.
+Triton caches the compiled kernels in `~/.triton/cache` by default.
+
+### Möbius OAM
+
+```bash
+python -m pip install 'torch==2.10.0' --index-url https://download.pytorch.org/whl/cu126
+python -m pip install 'rune-mlff @ git+https://github.com/Jonsnow-willow/rune.git@7f2a36c643bb79149b4714c04263002b7aea5f92'
+curl --fail --location https://ndownloader.figshare.com/files/71448163 -o model.pt
+```
+
+Set `MODEL=model.pt`. Use the direct Figshare download above. The file page can
+leave a zero-byte file even when `curl` exits successfully. The checkpoint is
+20,036,575 bytes with SHA-256
+`971e74ddfea4026d5507bd5158c825ec4ad07fb58d287670cd3d6ecd5bff3712`.
+
+### BAM-V2-Athena-OAM
+
+VPMDK uses the PyTorch calculator. JAX is unnecessary for conversion and inference.
+
+```bash
+python -m pip install 'torch==2.10.0' --index-url https://download.pytorch.org/whl/cu126
+python -m pip install 'bam-v2 @ git+https://github.com/myung-group/BAM_V2.git@c1873e0fe14cacb69775fdb54ccb281269fc82d8'
+curl --fail --location --remote-name https://github.com/myung-group/BAM_V2/releases/download/race-v2.1/race-v2.1-9m-oam-replay-weights.pkl
+python -m race_v2_torch.convert --ckpt race-v2.1-9m-oam-replay-weights.pkl --out race-v2.1-torch.pt
+```
+
+Pass the downloaded file name to `--ckpt`. Convert only trusted published
+weights. The conversion warning about
+`x64 false` and numerical differences of order `1e-6` is harmless.
+Set `MODEL=race-v2.1-torch.pt` for `MLP=BAM_V2`. Installing `bam-v2[torch]`
+also installs `e3nn`. The tested PyTorch conversion and inference path works
+without `e3nn`. For GPU runs,
+set `BAM_V2_EDGE_CHUNK=4096` to reduce peak memory. For 64-atom NaCl, chunking
+reduced peak memory from 3.8 GiB to 1.0 GiB with similar runtimes and matching
+energies, forces, and stress. Unchunked calls took 0.6–1.3 seconds when GPU
+memory was available. On shared GPUs or larger systems, unchunked
+evaluation can exceed available GPU memory and become much slower.
+
+### ILMlip
+
+```bash
+python -m pip install 'torch==2.14.1' --index-url https://download.pytorch.org/whl/cpu
+python -m pip install 'ilmlip==1.0.0' 'vesin==0.6.2'
+# Optional JAX engine for a compatible NVIDIA GPU
+python -m pip install 'jax[cuda12]==0.11.2'
+```
+
+Set `DEVICE=cuda` explicitly for the JAX GPU engine with the CPU Torch wheel.
+With a JAX GPU available, `DEVICE=cuda` and `DEVICE=auto` can preallocate
+75% of GPU memory. With `DEVICE=cpu`, this can happen only if the C++ engine
+is unavailable and ILMlip falls back to JAX. Set
+`XLA_PYTHON_CLIENT_PREALLOCATE=false` on shared GPUs or `JAX_PLATFORMS=cpu`
+for CPU-only jobs. The first GPU compilation can take tens of seconds to
+several minutes even for small cells (216 seconds for 64 atoms with XL).
+The CPU C++ engine can be faster for small cells. It needs `g++`
+with OpenMP, compiles on first use, and uses `OMP_NUM_THREADS` for thread count.
+Upstream selects engine, kernels, and dtype. Set `MODEL` to `OAM-S-mpa`,
+`OAM-XL-mpa`, or `OAM-XXL-mpa` for the corresponding Matbench Discovery model.
+The upstream default in 1.0.0 is `OAM-S-omat`. The
+[upstream license](https://github.com/jhaens/ilmlip/blob/main/LICENSE.md)
+covers code and weights under PolyForm-Noncommercial-1.0.0. Commercial use
+requires a separate license.
+
 ## FAIRChem v1
 
 Practical recipe distilled from the repository's maintainer notes:

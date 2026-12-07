@@ -251,6 +251,23 @@ silently using the wrong GPU.
 - `TACE_FIDELITY_IDX`
 - `TACE_LEVEL`
 
+### HyFF, Mena, Möbius, BAM-V2, and ILMlip
+
+Use the common `MODEL` and `DEVICE` tags for all five backends. With `DEVICE`
+omitted, VPMDK selects CUDA when PyTorch reports it available and CPU otherwise.
+Set `DEVICE` explicitly to select a different supported device.
+
+| Tag | Backend | Meaning | Default |
+| --- | --- | --- | --- |
+| `MENA_LOT` | `MENA` | Level of theory passed to Mena-Lab, such as `mp` or `matpes_r2scan` | `mp` |
+| `BAM_V2_EDGE_CHUNK` | `BAM_V2` | Nonnegative edge chunk size for the PyTorch calculator. `0` means unchunked. | `0` |
+
+The resident server compares `MENA_LOT` literally except for the case of `mp`,
+so use the same spelling as at server startup.
+See the [backend reference](backends.md#matbench-discovery-additions) for
+checkpoint selection and boundary conditions. ILMlip code and weights are
+PolyForm-Noncommercial-1.0.0. Commercial use requires a separate upstream license.
+
 ### FAIRChem
 
 - `FAIRCHEM_TASK`
