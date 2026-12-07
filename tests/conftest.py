@@ -190,12 +190,22 @@ def pytest_configure() -> None:
         sys.path.insert(0, str(root))
 
 
+_LAZY_CALCULATOR_GETTERS = {
+    "BAM_V2": "_get_bam_v2_calculator_cls",
+    "HYFF": "_get_hyff_calculator_cls",
+    "ILMLIP": "_get_ilmlip_calculator_loader",
+    "MENA": "_get_mena_calculator_cls",
+    "MOBIUS": "_get_mobius_calculator_builder",
+}
+
+
 @pytest.fixture(autouse=True)
-def _stub_matbench_backend_imports(request, monkeypatch):
+def _stub_lazy_calculator_imports(request, monkeypatch):
     if request.node.get_closest_marker("integration") is None:
         root = sys.modules.get("vpmdk_core")
         if root is not None:
-            monkeypatch.setattr(root, "_get_matbench_calculator", lambda backend: None)
+            for getter in _LAZY_CALCULATOR_GETTERS.values():
+                monkeypatch.setattr(root, getter, lambda: None)
 
 
 @pytest.fixture(scope="session")

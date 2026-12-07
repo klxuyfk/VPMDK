@@ -32,7 +32,9 @@ from vpmdk_protocol import (
     resolve_socket_path,
 )
 
-from .backends.matbench import DEFAULT_BAM_V2_EDGE_CHUNK, DEFAULT_MENA_LOT, _ilmlip_device_name
+from .backends.bam_v2 import DEFAULT_BAM_V2_EDGE_CHUNK
+from .backends.ilmlip import _ilmlip_device_name
+from .backends.mena import DEFAULT_MENA_LOT
 from .models import _normalize_mlp_name
 
 try:

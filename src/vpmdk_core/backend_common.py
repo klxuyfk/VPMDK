@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import os
 import re
@@ -11,7 +12,38 @@ import sys
 import urllib.request
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, Iterable, Mapping, TypeVar
+from typing import Any, Callable, Dict, Iterable, Mapping, TypeVar
+
+
+def _import_optional_calculator(
+    backend: str, module: str, name: str, package: str, source: str = "the pinned Git URL",
+) -> Any:
+    """Load the upstream entry point while keeping its dependency optional."""
+    try:
+        return getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(
+            f"{backend} calculator unavailable. Install {package} from {source} "
+            "as described in the VPMDK backend environment guide."
+        ) from exc
+
+
+def _declare_species(calculator: Any, read_species: Callable[[], Any]) -> None:
+    """Publish optional model metadata for the workdir's shared species check."""
+    import numpy as np
+    from ase.data import atomic_numbers, chemical_symbols
+
+    try:
+        values = np.asarray(read_species())
+        if values.ndim != 1 or not values.size:
+            return
+        if values.dtype.kind in "iu" and np.all((0 < values) & (values < len(chemical_symbols))):
+            calculator._vpmdk_element_types = tuple(chemical_symbols[z] for z in values)
+        elif values.dtype.kind == "U" and all(symbol in atomic_numbers for symbol in values):
+            calculator._vpmdk_element_types = tuple(values.tolist())
+    except Exception:
+        # The upstream metadata is optional and may change between releases.
+        pass
 
 
 # ``scheme://`` prefix marking a remote reference (http(s)://, s3://, gs://,

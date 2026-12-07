@@ -1,4 +1,4 @@
-"""Opt-in energy, force and stress smoke tests for the Matbench adapters."""
+"""Shared checks for opt-in single-point force-field tests."""
 
 import os
 from hashlib import sha256
@@ -56,15 +56,7 @@ def _reference_energy(backend: str, model: str, *, is_local: bool) -> float | No
     return _LOCAL_REFERENCE_ENERGIES[backend].get(digest.hexdigest())
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize(("backend", "module"), [
-    ("HYFF", "hyff.calculator"),
-    ("MENA", "lam4.calc"),
-    ("MOBIUS", "rune.mobius.plugin"),
-    ("BAM_V2", "race_v2_torch.calculator"),
-    ("ILMLIP", "ilmlip"),
-])
-def test_matbench_backend_properties(backend: str, module: str, tmp_path: Path) -> None:
+def check_single_point_outputs(backend: str, module: str, tmp_path: Path) -> None:
     variable = f"VPMDK_{backend}_MODEL"
     model = os.environ.get(variable)
     if not model:
