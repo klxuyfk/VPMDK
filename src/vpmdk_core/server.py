@@ -32,6 +32,9 @@ from vpmdk_protocol import (
     resolve_socket_path,
 )
 
+from .backends.matbench import DEFAULT_BAM_V2_EDGE_CHUNK, DEFAULT_MENA_LOT, _ilmlip_device_name
+from .models import _normalize_mlp_name
+
 try:
     # ASE's compute-time PropertyNotImplementedError is a calculation failure;
     # VPMDK's NotImplementedError for unsupported input remains an input error.
@@ -1107,6 +1110,8 @@ BACKEND_CONFIGURATION_TAGS = frozenset(
         "TACE_NEIGHBORLIST_BACKEND",
         "TACE_FIDELITY_IDX",
         "TACE_LEVEL",
+        "MENA_LOT",
+        "BAM_V2_EDGE_CHUNK",
         "PROPHET_USE_KERNEL",
         "PROPHET_USE_COMPILE",
         "FAIRCHEM_TASK",
@@ -1148,6 +1153,8 @@ _EXCLUSIVE_BACKEND_TAG_PREFIXES = {
     "MATLANTIS_": "MATLANTIS",
     "UPET_": "UPET",
     "TACE_": "TACE",
+    "MENA_": "MENA",
+    "BAM_V2_": "BAM_V2",
     "PROPHET_": "PROPHET",
     "GRACE_": "GRACE",
     "DEEPMD_": "DEEPMD",
@@ -1199,6 +1206,7 @@ _INTEGER_CONFIGURATION_TAGS = frozenset(
         "MATLANTIS_PRIORITY",
         "MATLANTIS_MAX_RETRIES",
         "TACE_FIDELITY_IDX",
+        "BAM_V2_EDGE_CHUNK",
         "GRACE_PAD_ATOMS_NUMBER",
         "GRACE_MAX_RECOMPILATION",
     }
@@ -1322,6 +1330,8 @@ _BACKEND_CONFIGURATION_DEFAULTS: dict[str, dict[str, Any]] = {
     "ORB": {"ORB_PRECISION": "float32-high", "ORB_COMPILE": False},
     "EQNORM": {"EQNORM_COMPILE": False},
     "MATRIS": {"MATRIS_TASK": "efs"},
+    "MENA": {"MENA_LOT": DEFAULT_MENA_LOT},
+    "BAM_V2": {"BAM_V2_EDGE_CHUNK": DEFAULT_BAM_V2_EDGE_CHUNK},
     "ALPHANET": {"ALPHANET_PRECISION": "32"},
     "HIENET": {"HIENET_FILE_TYPE": "checkpoint"},
     "NEQUIX": {
@@ -1358,7 +1368,7 @@ _MLP_IDENTITY_ALIASES = {
 def _canonical_mlp_identity(mlp: str) -> str:
     """Return one identity for documented names using the same builder."""
 
-    normalized = str(mlp).strip().upper()
+    normalized = _normalize_mlp_name(mlp)
     return _MLP_IDENTITY_ALIASES.get(normalized, normalized)
 
 
@@ -1463,6 +1473,8 @@ def _resolve_backend_device(mlp: str | None, raw_device: Any) -> str:
             return "cpu"
 
     resolved = str(_root()._resolve_device(raw_device)).strip().lower()
+    if mlp == "ILMLIP" and resolved:
+        return _ilmlip_device_name(resolved)
     if resolved.startswith("cpu:") and resolved[4:].isdigit():
         # torch's cpu type has exactly ONE underlying device: 'cpu:1' builds
         # and computes byte-identically to 'cpu' in one-shot, so rejecting
@@ -1517,6 +1529,9 @@ def _canonical_model_configuration(mlp: str, value: Any, base_dir: str) -> dict[
     if reference.value is None:  # pragma: no cover - explicit MODEL is nonempty
         raise ValueError(f"{mlp} MODEL did not resolve to a model identity.")
     configuration = {"MODEL": str(reference.identity or reference.value)}
+    if mlp == "HYFF" and reference.kind is root.ModelReferenceKind.LOCAL_PATH:
+        # HyFF reads the JSON beside the supplied path, even for symlinked weights.
+        configuration["MODEL"] = str(reference.value)
     if mlp == "ALIGNN" and reference.kind is root.ModelReferenceKind.LOCAL_PATH:
         import hashlib
         from .backends.alignn import _alignn_model_files
@@ -1594,6 +1609,8 @@ def _normalize_configuration_value(
         return root._normalize_eqnorm_variant(text)
     if tag == "MATLANTIS_CALC_MODE":
         return text.upper()
+    if tag == "MENA_LOT" and text.lower() == DEFAULT_MENA_LOT:
+        return DEFAULT_MENA_LOT
     if tag == "UPET_NEIGHBORLIST_DEVICE":
         resolved = root._normalize_upet_neighborlist_device(text, device)
         if resolved is None:
@@ -2924,7 +2941,7 @@ class VPMDKServer:
             raise ValueError("idle timeout must be a finite non-negative number")
         if not math.isfinite(heartbeat_interval) or heartbeat_interval <= 0:
             raise ValueError("heartbeat interval must be a finite positive number")
-        _validate_resident_backend_tags(backend_tags)
+        mlp = _validate_resident_backend_tags(backend_tags)
         self.socket_path = os.path.abspath(socket_path)
         self.calculator = calculator
         effective_backend_tags = dict(backend_tags)
@@ -2938,7 +2955,10 @@ class VPMDKServer:
             str(key).upper() == "DEVICE" and str(value).strip()
             for key, value in effective_backend_tags.items()
         ):
-            detected_device = _detect_calculator_device(calculator)
+            if mlp == "ILMLIP":
+                detected_device = _ilmlip_device_name(getattr(calculator, "device", None)) or None
+            else:
+                detected_device = _detect_calculator_device(calculator)
             if detected_device is not None:
                 effective_backend_tags["DEVICE"] = detected_device
         # Same read-from-the-loaded-calculator pattern for the graph

@@ -456,6 +456,7 @@ from .backends.alphanet import (
 from .backends.alignn import _build_alignn_calculator, _get_alignn_calculator_cls
 from .backends.mace_soyo import _build_mace_soyo_calculator, _get_mace_soyo_calculator_cls
 from .backends.bam import _build_bam_calculator
+from .backends import matbench as _matbench_backends
 from .backends.chgnet import _build_chgnet_calculator, _load_chgnet_model
 from .backends.eqnorm import (
     _build_eqnorm_calculator,
@@ -753,6 +754,13 @@ from .client import (
     VPMDKClient,
     VPMDKClientError,
 )
+
+_build_bam_v2_calculator = _matbench_backends._build_bam_v2_calculator
+_build_hyff_calculator = _matbench_backends._build_hyff_calculator
+_build_ilmlip_calculator = _matbench_backends._build_ilmlip_calculator
+_build_mena_calculator = _matbench_backends._build_mena_calculator
+_build_mobius_calculator = _matbench_backends._build_mobius_calculator
+_get_matbench_calculator = _matbench_backends._get_matbench_calculator
 
 
 def _format_energy_value(value: float) -> str:

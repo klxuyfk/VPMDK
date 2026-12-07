@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any, Iterable, Mapping
+import unicodedata
 
 from .compat.vasp import (
     VaspCompatConfig,
@@ -11,6 +13,22 @@ from .compat.vasp import (
     VaspRelaxConfig,
     VaspSinglePointConfig,
 )
+
+
+_MLP_NAME_ALIASES = {
+    "BAM_V2": "BAM_V2",
+    "BAM_V2_ATHENA_OAM": "BAM_V2",
+    "MENA_LAM_6": "MENA",
+    "MÖBIUS": "MOBIUS",
+    "MÖBIUS_OAM": "MOBIUS",
+    "MOBIUS_OAM": "MOBIUS",
+}
+
+
+def _normalize_mlp_name(value: object) -> str:
+    name = str(value).strip().upper()
+    alias = re.sub(r"[-_\s]+", "_", unicodedata.normalize("NFC", name))
+    return _MLP_NAME_ALIASES.get(alias, name)
 
 
 def _normalize_option_key(key: object) -> str:
@@ -131,7 +149,7 @@ class BackendConfig:
     options: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        mlp = str(self.mlp).strip().upper()
+        mlp = _normalize_mlp_name(self.mlp)
         if not mlp:
             raise ValueError("Backend MLP must not be empty.")
         object.__setattr__(self, "mlp", mlp)

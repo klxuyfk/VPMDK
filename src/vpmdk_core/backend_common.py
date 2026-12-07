@@ -120,6 +120,9 @@ _BACKEND_MODEL_POLICIES: Mapping[str, BackendModelPolicy] = {
     # BAM-torch ships no named-model downloader; checkpoints (e.g. the
     # published BAM-MP-core.pkl) are plain local files.
     "BAM": BackendModelPolicy(required=True, local_only=True),
+    "BAM_V2": BackendModelPolicy(required=True, local_only=True),
+    "MENA": BackendModelPolicy(required=True, local_only=True),
+    "MOBIUS": BackendModelPolicy(required=True, local_only=True),
     "EQUFLASH": BackendModelPolicy(required=True, local_only=True),
     "EQUIFORMER_V3": BackendModelPolicy(required=True, local_only=True),
     "DEEPMD": BackendModelPolicy(required=True, local_only=True),
@@ -155,6 +158,8 @@ _BACKEND_MODEL_POLICIES: Mapping[str, BackendModelPolicy] = {
     # unless the upstream-selector group above explicitly delegates them.
     "ALIGNN": BackendModelPolicy(default_value="alignn_ff_mptrj", allow_named=True),
     "CHGNET": BackendModelPolicy(allow_named=True),
+    "HYFF": BackendModelPolicy(default_value="mat-pro", allow_named=True),
+    "ILMLIP": BackendModelPolicy(allow_named=True),
     # matgl.load_model resolves its own registry and Hugging Face identifiers
     # (e.g. owner/model), so slash-qualified registry names are delegated to the
     # loader. A bare suffix-shaped local-path typo (weights.pt) is still rejected
@@ -463,6 +468,11 @@ def _resolve_backend_model_reference(
 
     root = sys.modules["vpmdk_core"]
     name = str(backend).strip().upper()
+    if name == "BAM_V2" and str(model_value or "").strip().lower().endswith(".pkl"):
+        raise ValueError(
+            "BAM_V2 requires a converted PyTorch checkpoint. Convert the .pkl with "
+            "python -m race_v2_torch.convert --ckpt race-v2.1-weights.pkl --out race-v2.1-torch.pt."
+        )
 
     policy = _BACKEND_MODEL_POLICIES.get(name)
     if policy is None:
@@ -550,7 +560,7 @@ def _resolve_backend_model_reference(
         delegate_registry_ids=policy.delegate_registry_ids,
         known_named_models=known_named_models,
         named_model_resolver=named_model_resolver,
-        path_suffixes=_MODEL_PATH_SUFFIXES,
+        path_suffixes=_MODEL_PATH_SUFFIXES + ((".safetensors",) if name == "HYFF" else ()),
         base_dir=base_dir,
     )
 

@@ -20,7 +20,12 @@ _SIMPLE_CALCULATORS: Dict[str, tuple[str, str]] = {}
 _CALCULATOR_BUILDERS: Dict[str, str] = {
     "ALIGNN": "_build_alignn_calculator",
     "BAM": "_build_bam_calculator",
+    "BAM_V2": "_build_bam_v2_calculator",
     "CHGNET": "_build_chgnet_calculator",
+    "HYFF": "_build_hyff_calculator",
+    "ILMLIP": "_build_ilmlip_calculator",
+    "MENA": "_build_mena_calculator",
+    "MOBIUS": "_build_mobius_calculator",
     "MATGL": "_build_m3gnet_calculator",
     "M3GNET": "_build_m3gnet_calculator",
     "MACE": "_build_mace_calculator",

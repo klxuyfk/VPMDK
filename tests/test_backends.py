@@ -20,7 +20,12 @@ _P = vpmdk.BackendModelPolicy
 _EXPECTED_BACKEND_MODEL_POLICY = {
     "ALIGNN": _P(default_value="alignn_ff_mptrj", allow_named=True),
     "BAM": _P(required=True, local_only=True),
+    "BAM_V2": _P(required=True, local_only=True),
     "CHGNET": _P(allow_named=True),
+    "HYFF": _P(default_value="mat-pro", allow_named=True),
+    "ILMLIP": _P(allow_named=True),
+    "MENA": _P(required=True, local_only=True),
+    "MOBIUS": _P(required=True, local_only=True),
     "MATGL": _P(
         default_attribute="DEFAULT_MATGL_MODEL",
         allow_named=True,
@@ -123,6 +128,8 @@ def test_backend_model_policy_matrix_covers_every_builtin_backend():
         ("FAIRCHEM_V2", vpmdk.DEFAULT_FAIRCHEM_MODEL),
         ("ESEN", vpmdk.DEFAULT_FAIRCHEM_MODEL),
         ("MATLANTIS", vpmdk.DEFAULT_MATLANTIS_MODEL_VERSION),
+        ("HYFF", "mat-pro"),
+        ("ILMLIP", None),
     ],
 )
 def test_shared_model_resolver_classifies_backend_defaults(
@@ -153,6 +160,9 @@ def test_shared_model_resolver_classifies_backend_defaults(
         "TACE",
         "FAIRCHEM_V1",
         "PROPHET",
+        "MENA",
+        "MOBIUS",
+        "BAM_V2",
     ],
 )
 def test_shared_model_resolver_requires_model_for_required_backends(backend: str):
@@ -189,6 +199,11 @@ def test_shared_model_resolver_requires_model_for_required_backends(backend: str
         "DEEPMD",
         "NEQUIP",
         "ALLEGRO",
+        "HYFF",
+        "MENA",
+        "MOBIUS",
+        "BAM_V2",
+        "ILMLIP",
     ],
 )
 def test_shared_model_resolver_classifies_existing_local_models(
@@ -221,6 +236,9 @@ def test_shared_model_resolver_classifies_existing_local_models(
         "EQUFLASH",
         "EQUIFORMER_V3",
         "DEEPMD",
+        "MENA",
+        "MOBIUS",
+        "BAM_V2",
     ],
 )
 def test_shared_model_resolver_rejects_unknown_local_only_models(
@@ -251,6 +269,8 @@ def test_shared_model_resolver_rejects_unknown_local_only_models(
         "FAIRCHEM_V2",
         "ESEN",
         "MATLANTIS",
+        "HYFF",
+        "ILMLIP",
     ],
 )
 def test_shared_model_resolver_preserves_upstream_named_models(
@@ -490,6 +510,11 @@ def test_matgl_delegates_slash_registry_id_but_rejects_path_typo(
         "EQUIFORMER_V3",
         "GRACE",
         "DEEPMD",
+        "HYFF",
+        "MENA",
+        "MOBIUS",
+        "BAM_V2",
+        "ILMLIP",
     ],
 )
 def test_shared_model_resolver_rejects_missing_path_shaped_models(

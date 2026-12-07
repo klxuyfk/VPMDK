@@ -9,6 +9,8 @@ from typing import Dict, Iterable, List
 
 from pymatgen.io.vasp import Poscar, Potcar
 
+from ..models import _normalize_mlp_name
+
 
 def _require_regular_input_file(path: str, label: str) -> None:
     """Reject a non-regular input file BEFORE any open() can block on it.
@@ -249,15 +251,15 @@ def _resolve_mlp_tag(bcar_tags: Dict[str, str], *, default: str = "CHGNET") -> s
         mlp_value = str(bcar_tags.get("MLP", "")).strip()
         if not mlp_value:
             raise ValueError("BCAR tag MLP is present but empty.")
-        return mlp_value.upper()
+        return _normalize_mlp_name(mlp_value)
 
     if "NNP" in bcar_tags:
         nnp_value = str(bcar_tags.get("NNP", "")).strip()
         if not nnp_value:
             raise ValueError("BCAR tag NNP is present but empty.")
-        return nnp_value.upper()
+        return _normalize_mlp_name(nnp_value)
 
-    return default.strip().upper()
+    return _normalize_mlp_name(default)
 
 
 def _flatten(values: Iterable[object]) -> List[float]:

@@ -190,6 +190,14 @@ def pytest_configure() -> None:
         sys.path.insert(0, str(root))
 
 
+@pytest.fixture(autouse=True)
+def _stub_matbench_backend_imports(request, monkeypatch):
+    if request.node.get_closest_marker("integration") is None:
+        root = sys.modules.get("vpmdk_core")
+        if root is not None:
+            monkeypatch.setattr(root, "_get_matbench_calculator", lambda backend: None)
+
+
 @pytest.fixture(scope="session")
 def data_dir() -> Path:
     return Path(__file__).resolve().parent

@@ -59,7 +59,14 @@ def _require_backend_config(backend: object) -> BackendConfig:
 _BASE_CAPABILITIES: dict[str, BackendCapabilities] = {
     "ALIGNN": BackendCapabilities(),
     "BAM": BackendCapabilities(),
+    "BAM_V2": BackendCapabilities(metadata={"mixed_pbc": True, "stress_requires_full_pbc": True}),
     "CHGNET": BackendCapabilities(spin=True),
+    "HYFF": BackendCapabilities(metadata={"mixed_pbc": False, "stress_requires_full_pbc": True}),
+    "ILMLIP": BackendCapabilities(metadata={
+        "mixed_pbc": True, "stress_requires_pbc": True, "stress_requires_volume": True,
+    }),
+    "MENA": BackendCapabilities(metadata={"mixed_pbc": True, "stress_requires_full_pbc": True}),
+    "MOBIUS": BackendCapabilities(metadata={"mixed_pbc": True, "stress_requires_volume": True}),
     "MATGL": BackendCapabilities(spin=False),
     "M3GNET": BackendCapabilities(spin=False),
     "MACE": BackendCapabilities(spin=True, fine_tune=True),
@@ -115,7 +122,12 @@ def _backend_available(name: str) -> bool:
     checks = {
         "ALIGNN": lambda: root._get_alignn_calculator_cls() is not None,
         "BAM": lambda: root.BAMCalculator is not None,
+        "BAM_V2": lambda: root._get_matbench_calculator("BAM_V2") is not None,
         "CHGNET": lambda: root.CHGNetCalculator is not None,
+        "HYFF": lambda: root._get_matbench_calculator("HYFF") is not None,
+        "ILMLIP": lambda: root._get_matbench_calculator("ILMLIP") is not None,
+        "MENA": lambda: root._get_matbench_calculator("MENA") is not None,
+        "MOBIUS": lambda: root._get_matbench_calculator("MOBIUS") is not None,
         "MATGL": lambda: root.M3GNetCalculator is not None,
         "M3GNET": lambda: root.M3GNetCalculator is not None,
         "MACE": lambda: root.MACECalculator is not None,
