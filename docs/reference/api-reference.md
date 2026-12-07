@@ -136,6 +136,11 @@ best-effort `available` flag based on import/runtime checks.
 Returns capability metadata, including configuration-sensitive values such as
 the reduced force/stress capability of `MATRIS_TASK=e`.
 
+- `mixed_pbc` indicates support for structures with a mix of periodic and nonperiodic axes.
+- `stress_requires_full_pbc` indicates that stress requires periodicity along all three axes.
+- `stress_requires_pbc` indicates that stress requires at least one periodic direction.
+- `stress_requires_volume` indicates that stress requires a positive cell volume.
+
 ## Config Objects
 
 ### `BackendConfig`

@@ -251,6 +251,24 @@ silently using the wrong GPU.
 - `TACE_FIDELITY_IDX`
 - `TACE_LEVEL`
 
+### Mena-LAM-6
+
+| Tag | Meaning | Default |
+| --- | --- | --- |
+| `MENA_LOT` | Level of theory passed to Mena-Lab, such as `mp` or `matpes_r2scan` | `mp` |
+
+The resident server compares `MENA_LOT` literally except for the case of `mp`,
+so use the same spelling as at server startup.
+See [Mena-LAM-6](backends.md#mena-lam-6) for checkpoint selection.
+
+### BAM-V2
+
+| Tag | Meaning | Default |
+| --- | --- | --- |
+| `BAM_V2_EDGE_CHUNK` | Nonnegative edge chunk size for the PyTorch calculator. `0` means unchunked. | `0` |
+
+See [BAM-V2](backends.md#bam-v2) for checkpoint conversion.
+
 ### FAIRChem
 
 - `FAIRCHEM_TASK`

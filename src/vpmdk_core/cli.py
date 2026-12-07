@@ -271,12 +271,13 @@ def _check_model_declared_species_coverage(atoms, calculator) -> None:
     declared: set[str] | None = None
     for candidate in candidates:
         try:
-            element_types = getattr(candidate, "element_types", None)
-        except Exception:
-            continue
-        if element_types is None:
-            continue
-        try:
+            element_types = getattr(candidate, "_vpmdk_element_types", None)
+            if callable(element_types):
+                element_types = element_types(atoms)
+            if element_types is None:
+                element_types = getattr(candidate, "element_types", None)
+            if element_types is None:
+                continue
             symbols = {str(symbol) for symbol in element_types}
         except Exception:
             continue

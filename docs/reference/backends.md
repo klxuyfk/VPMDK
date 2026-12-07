@@ -36,6 +36,11 @@ is also an error.
 | `SEVENNET` | `sevenn` / `SevenNetCalculator` | local checkpoint / torchscript or named model | `7net-0` | `SEVENNET_FILE_TYPE`, `SEVENNET_MODAL`, accelerator tags |
 | `FLASHTP` | `sevenn` + `flashTP_e3nn` | same as SevenNet, but checkpoint mode for flash acceleration | `7net-0` | forces flash acceleration and rejects conflicting accelerator flags |
 | `BAM` | `bam-torch` / `RACECalculator` | required local checkpoint file: `BAM-MP-core.pkl` or `BAM-MP-DeNS-model.pkl` | none | `MODEL` required, `DEVICE`; DeNS requires the upstream `BAM_DeNS` version (see below) |
+| `BAM_V2` | `bam-v2` with PyTorch / `race_v2_torch.calculator.RACEv2Calculator` | required local converted PyTorch `.pt` checkpoint | none | `DEVICE`, `BAM_V2_EDGE_CHUNK`; see [BAM-V2](#bam-v2) |
+| `HYFF` | `hyff[ase]` / `hyff.calculator.HyFFCalculator` | upstream name or local `.safetensors` with sibling `.json` | `mat-pro` | `DEVICE`; eager engine. See [HyFF](#hyff). |
+| `MENA` | `mena-lab` / `lam4.calc.MenaCalculator` | required local `.pt` checkpoint | none | `DEVICE`, `MENA_LOT` (default `mp`). See [Mena-LAM-6](#mena-lam-6). |
+| `MOBIUS` | `rune-mlff` / `rune.mobius.plugin.build_calculator` | required local `model.pt` | none | `DEVICE`; checkpoint precision. See [Möbius OAM](#mobius-oam). |
+| `ILMLIP` | `ilmlip` / `ilmlip.load_calculator` | upstream name or local checkpoint | upstream loader default | `DEVICE`; PolyForm-Noncommercial-1.0.0 for code and weights. Commercial use requires a separate upstream license. See [ILMlip](#ilmlip). |
 | `NEQUIP` | `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
 | `ALLEGRO` | `allegro` + `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
 | `ORB` | `orb-models` / `ORBCalculator` | optional local weights path plus optional ORB model key | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` (default: off) |
@@ -113,6 +118,41 @@ Optional real-checkpoint tests accept `VPMDK_BAM_MODEL` (core) and
 VPMDK_BAM_DENS_MODEL=/absolute/path/to/BAM-MP-DeNS-model.pkl pytest -m integration tests/integration/test_bam.py
 ```
 
+## BAM-V2
+
+VPMDK uses only the [BAM-V2 PyTorch port](https://github.com/myung-group/BAM_V2).
+JAX is unnecessary for conversion and inference. Follow the
+[pinned recipe](../development/backend-environments.md#bam-v2).
+Convert the [published BAM-V2-Athena-OAM JAX weights](https://github.com/myung-group/BAM_V2/releases/download/race-v2.1/race-v2.1-9m-oam-replay-weights.pkl)
+once using the downloaded file name in `--ckpt`.
+
+```bash
+python -m race_v2_torch.convert --ckpt race-v2.1-9m-oam-replay-weights.pkl --out race-v2.1-torch.pt
+```
+
+Set `MODEL=race-v2.1-torch.pt`. `MLP=BAM-V2` and `MLP=BAM-V2-ATHENA-OAM` are aliases.
+The published checkpoint covers 89 elements from H through Pu, excluding Po,
+At, Rn, Fr, and Ra.
+Use only trusted published weights for conversion. The conversion warning
+about `x64 false` and differences of order `1e-6` is harmless.
+
+The reference run with the upstream JAX pins needed a compatibility fix, had
+no calculator device argument, and could spend over 20 seconds recompiling
+when the neighbor count crossed a padding boundary. The PyTorch port supports
+`DEVICE` and isolated structures, and reproduced the reference JAX energy to
+about 10⁻⁶ eV on the measured structure. The `edge_chunk=0` default
+uses unchunked evaluation. Set `BAM_V2_EDGE_CHUNK=4096` on GPU to reduce peak
+memory. For 64-atom NaCl, peak memory fell from 3.8 GiB to 1.0 GiB with
+similar runtimes and matching results. Unchunked calls took 0.6–1.3 seconds
+when GPU memory was available. On shared GPUs or larger systems, unchunked
+evaluation can exceed available GPU memory and become much slower. The upstream
+`UserWarning: Converting a tensor with requires_grad=True to a scalar` during
+evaluation is harmless for inference.
+
+The materials checkpoint supports isolated, mixed-boundary, and fully
+periodic inputs. Stress requires full periodicity. The code and published
+weights use MIT.
+
 ## Capability Metadata
 
 `vpmdk.list_backends()` and `vpmdk.get_backend_capabilities()` expose a compact
@@ -125,6 +165,15 @@ capability model. Highlights:
 - `MATRIS_TASK=e` downgrades capabilities to energy-only
 
 These metadata are descriptive and are not a full runtime guarantee.
+
+With the required properties, force fields can be used for single-point
+calculations, relaxation, MD, finite-displacement phonons, and serial NEB.
+Cell relaxation requires meaningful stress. The Python API supports
+isolated and mixed-boundary inputs when the backend accepts them.
+
+When the loaded model declares its element coverage, the CLI and resident
+server reject structures with unsupported elements as an input error before
+calculation. The Python API leaves element validation to the calculator.
 
 The one-shot CLI and server mode both report per-atom forces, so a backend
 configuration whose capability model declares `forces=False`
@@ -141,8 +190,9 @@ stress block is omitted and a warning says so.
 Device handling is backend-specific:
 
 - most Torch-style backends use `DEVICE` directly
-- backends that call VPMDK's `_resolve_device()` helper prefer `cuda` when
-  `torch.cuda.is_available()` and `DEVICE` is omitted
+- backends that call VPMDK's `_resolve_device()` helper, including `HYFF`,
+  `MENA`, `MOBIUS`, `BAM_V2`, and `ILMLIP`, select `cuda` when `DEVICE`
+  is omitted and PyTorch reports that CUDA is available, or `cpu` otherwise
 - other backends, such as FAIRChem and ORB, pass the raw `DEVICE` value through
   and otherwise stay on the backend's own default device behavior
 - `NEQUIX_BACKEND=torch` supports explicit post-construction device transfer
@@ -350,6 +400,135 @@ settings above. See the
 [environment recipe](../development/backend-environments.md#alignn-ff) and
 [real-model checks](../development/validation.md#2026-11-07-alignn-ff-validation).
 
+## HyFF
+
+Install [HyFF](https://github.com/Tencent-Hunyuan/Hyra-results/tree/main/AI4Science/hyff)
+using the [pinned recipe](../development/backend-environments.md#hyff). The
+upstream loader fetches named models from the [HyFF release](https://github.com/Tencent-Hunyuan/Hyra-results/releases/tag/hyff-v0.2.0)
+on first use. For a local checkpoint, copy
+`hyff.registry.PACKAGE_CHECKPOINTS/<name>/weights.json` beside the weights under
+the same stem. For example, `MODEL=mat-pro.safetensors` needs `mat-pro.json`.
+A named run creates both `weights.safetensors` and `weights.json` in
+`$HYFF_HOME/checkpoints/<name>/` (`HYFF_HOME` defaults to `~/.cache/hyff`). You can
+also set `MODEL` directly to the cached `weights.safetensors`.
+
+VPMDK defaults to `mat-pro` and uses the eager engine on CPU and CUDA. The
+first GPU call for each new system size can spend 10–45 seconds on JIT
+compilation. With a warm cache, the first call in a new process can take a few
+seconds, and repeated calls take less than a second. The upstream `fast`
+engine requires CUDA and has a two-engine limit per process.
+Mat-Pro fast also failed in the reference setup with PyTorch 2.10 and Triton 3.6.
+HyFF Mat-Pro-V1.5 (`mat-pro`) and HyFF Mat-Flash-V1.5 (`mat-flash`) cover
+elements H through Pu. Upstream also provides molecular models and OMat
+variants with different energy reference conventions. Select a materials
+checkpoint for inorganic systems. The eager engine supports isolated or
+fully periodic structures. Stress requires full periodicity. For slabs, use
+full periodic boundary conditions with vacuum. HyFF code and these weights
+use Apache-2.0.
+Upstream GPU runs leave about 100 KB of generated code per process in the
+system temporary directory.
+
+## Mena-LAM-6
+
+Install [Mena-Lab](https://github.com/iatecoding/mena-lab) using the
+[pinned recipe](../development/backend-environments.md#mena-lam-6) and set
+`MODEL` to the local [Mena-LAM-6 checkpoint](https://huggingface.co/iatecoding/Mena-LAM-6/blob/main/mena-lam6-v1.pt).
+Relative `MODEL` paths are resolved from the calculation directory for one-shot runs.
+`MLP=MENA-LAM-6` is an alias. The default `MENA_LOT=mp` selects the
+Materials Project PBE/PBE+U level. The upstream coordination rule decides
+when to apply +U, so its assignments can differ from the Materials Project's
+composition-based +U assignments in MP2020.
+Full `MENA_LOT` keys such as `mp_pbeU` are case-sensitive. Short aliases
+such as `mp` are case-insensitive.
+The published checkpoint with `MENA_LOT=mp` covers H through Pu except Po, At,
+Rn, Fr, and Ra. CLI and resident-server runs check the atomic reference-energy
+table for the resolved level. Supported elements can differ for other levels.
+The upstream calculator locks the initial choice per calculator. For NEB bands
+that cross the coordination threshold, an explicit level such as `mp_pbe` or
+`mp_pbeU` keeps the level consistent across the per-image and resident paths.
+Use molecular levels such as `omol_wb97mv` with nonperiodic inputs
+(`pbc=False` in the Python API). CLI POSCAR inputs are periodic, so a
+molecule in a large CLI cell can give different results from the isolated
+molecule. The upstream default `add_dispersion=True` adds back D3 for
+applicable molecular levels such as `omol_wb97mv`. Optional CPU kernels
+need a compiler and `ninja` on `PATH`, and the first build took about
+20–30 seconds. The first GPU calculation can spend 1–2 minutes compiling
+Triton kernels, which are cached in `~/.triton/cache` by default. Use only
+trusted checkpoints because the upstream loader can fall back from
+`weights_only=True` to ordinary pickle deserialization. The tested
+checkpoint's SHA-256 is
+`3662302cab3a8689efeee36d75bb5dffbe92914342916fbb33e498fac2577a85`.
+
+Mena supports isolated, mixed-boundary, and fully periodic inputs. Upstream
+reports zero stress outside full periodicity. The code uses Apache-2.0 and
+the published weights use CC-BY-4.0.
+
+## Möbius OAM
+
+Install [RUNE](https://github.com/Jonsnow-willow/rune) using the
+[pinned recipe](../development/backend-environments.md#mobius-oam) and set
+`MODEL` to the [public EQ inference checkpoint](https://ndownloader.figshare.com/files/71448163).
+`MLP=MÖBIUS` and `MLP=MOBIUS-OAM` are aliases. The checkpoint selects float32
+precision. ASE neighbor-list construction runs on CPU. VPMDK evaluates energy
+and forces together, along with stress when the cell has positive volume.
+It reuses the results when wrapping atoms into the periodic cell. Use trusted
+checkpoint files. The published checkpoint covers 89 elements from H through
+Pu, excluding Po, At, Rn, Fr, and Ra.
+
+Möbius supports isolated, mixed-boundary, and fully periodic inputs. Stress
+requires positive cell volume and can be nonzero for nonperiodic inputs.
+Slab stress uses the full cell volume, including vacuum. The code uses
+LGPL-3.0-only and the published weights use CC-BY-4.0.
+
+## ILMlip
+
+Install [ILMlip](https://github.com/jhaens/ilmlip) using the
+[environment recipe](../development/backend-environments.md#ilmlip).
+Set `MODEL` to a local checkpoint from the [weights release](https://github.com/jhaens/ilmlip-models/releases/tag/v1.0)
+or an upstream name such as `OAM-S-mpa`. ILMlip downloads named models into
+`~/.cache/ilmlip/models` and can find local checkpoints through `ILMLIP_MODELS`.
+With `MODEL` omitted, VPMDK uses the loader default (`OAM-S-omat` in ILMlip 1.0.0).
+The `OAM-S-mpa`, `OAM-XL-mpa`, and `OAM-XXL-mpa` checkpoints (ILMlip-S/XL/XXL-OAM-mpa) list H through
+Fm, with no training coverage for Po through Ra or Am through Fm. For these
+checkpoints, the CLI and resident server reject elements with zero reference
+energy and report them with the shared “loaded model does not declare” error.
+The Python API can return zero energy for untrained elements. For upstream
+models fine-tuned with fixed reference energies, the CLI and resident server
+also reject elements whose reference energy remains zero when the table
+contains nonzero entries. Other upstream models can have different coverage.
+VPMDK reports the selected engine and device when exposed by the calculator.
+In resident mode, the selection and any device fallback warning appear only
+in the server log.
+With `DEVICE` omitted, VPMDK checks CUDA availability through PyTorch.
+Explicit `DEVICE=auto` follows the upstream selector, which prefers a JAX GPU
+when available. A resident started with `DEVICE=auto` rejects a job that
+explicitly requests `DEVICE=cuda` as a configuration mismatch.
+
+The CPU C++ engine compiles with `g++` and OpenMP on its first use and can take
+several minutes. Its thread count follows `OMP_NUM_THREADS`. With a JAX GPU
+available, `DEVICE=cuda` and `DEVICE=auto` can preallocate 75% of GPU memory.
+With `DEVICE=cpu`, this can happen only if the C++ engine is unavailable and
+ILMlip falls back to JAX.
+Set `XLA_PYTHON_CLIENT_PREALLOCATE=false` on shared GPUs or `JAX_PLATFORMS=cpu`
+for CPU-only runs. In shared-GPU tests with preallocation left at its default,
+XLA could emit many `CUDA_ERROR_OUT_OF_MEMORY` lines while the calculation
+continued and produced matching results. The first GPU compilation can take
+tens of seconds to several minutes even for small cells (216 seconds for
+64 atoms with XL).
+The CPU C++ engine can be faster for small cells. The JAX engine can recompile
+for new shapes. If fused kernels
+are unavailable or fail, upstream warns and falls back to XLA. The measured
+fallback produced matching energies, forces, and stress. Upstream `dtype=auto`
+for these checkpoints selects TF32 on capable GPUs. Upstream's published
+validation uses float32.
+
+ILMlip supports isolated, mixed-boundary, and fully periodic inputs. Stress
+requires a periodic direction and a positive cell volume. Slab stress uses
+the full cell volume, including vacuum.
+
+**Both code and weights are licensed under PolyForm-Noncommercial-1.0.0.
+Commercial use requires a separate license from the upstream authors.**
+
 ## MACE-SOYO
 
 [MACE-SOYO](https://github.com/PrincessHakuryu/MACE-SOYO) has a separate model
@@ -409,5 +588,8 @@ package license and model card before using a backend.
 - [GRACE / TensorPotential](https://github.com/ICAMS/grace-tensorpotential/blob/master/LICENSE.md)
   publishes its code under the Academic Software Licence for academic
   non-commercial use. The upstream license lists a contact for commercial rights.
+- [ILMlip](https://github.com/jhaens/ilmlip/blob/main/LICENSE.md) uses
+  PolyForm-Noncommercial-1.0.0 for code and weights. Commercial use requires
+  a separate license from the upstream authors.
 - [Matlantis](https://matlantis.com/) is a hosted service. Use of the API is
   governed by the service terms.

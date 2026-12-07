@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added HyFF, Mena-LAM-6, Möbius, BAM-V2 (PyTorch), and ILMlip force-field
+  integrations for CLI, resident-server, and Python API use. `MENA_LOT` selects
+  Mena's level of theory and `BAM_V2_EDGE_CHUNK` sets the BAM-V2 edge chunk size.
+  `MENA-LAM-6`, `Möbius` / `Mobius-OAM`, and `BAM-V2` / `BAM-V2-Athena-OAM`
+  are accepted aliases. ILMlip code and weights use PolyForm-Noncommercial-1.0.0,
+  and commercial use requires a separate upstream license.
 - The default MatGL checkpoint requires MatGL 4.1.0 or later to evaluate its
   three-body interactions correctly. VPMDK stops with an error on older
   MatGL releases when this checkpoint is requested by its default name or

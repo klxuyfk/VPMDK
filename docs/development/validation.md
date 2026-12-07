@@ -354,6 +354,37 @@ resident server in two structure orders. Set `VPMDK_ORB_REFERENCE_MODEL` to
 `orb-v3-conservative-20-omat-20250404.ckpt` and `OMP_NUM_THREADS=1` to reproduce
 the single-thread validation. Server cases require POSIX Unix sockets.
 
+The single-point tests below check finite energy, forces, and stress on a
+two-atom silicon cell (5.43 Å lattice constant) from the Python API,
+`OUTCAR`, and `vasprun.xml`. For identified reference checkpoints they also
+compare the energies with measured reference values. To opt in, set the
+corresponding variable in the backend's environment. Use an absolute path
+for any local checkpoint. This command runs the Mena case on CPU.
+
+```bash
+VPMDK_MENA_MODEL=/path/to/mena-lam6-v1.pt \
+  python -m pytest -m integration tests/integration/test_mena.py
+```
+
+The checks use CPU. Cases skip when the model variable, local checkpoint, or
+optional package is missing.
+
+| Environment recipe | Test under `tests/integration/` | Model variable | Example value |
+| --- | --- | --- | --- |
+| [BAM-V2](backend-environments.md#bam-v2) | `test_bam_v2.py` | `VPMDK_BAM_V2_MODEL` | `/path/to/race-v2.1-torch.pt` |
+| [HyFF](backend-environments.md#hyff) | `test_hyff.py` | `VPMDK_HYFF_MODEL` | `mat-pro` or `/path/to/weights.safetensors` |
+| [ILMlip](backend-environments.md#ilmlip) | `test_ilmlip.py` | `VPMDK_ILMLIP_MODEL` | `OAM-S-mpa` or `/path/to/OAM-S-mpa.pt` |
+| [Mena](backend-environments.md#mena-lam-6) | `test_mena.py` | `VPMDK_MENA_MODEL` | `/path/to/mena-lam6-v1.pt` |
+| [Möbius](backend-environments.md#mobius-oam) | `test_mobius.py` | `VPMDK_MOBIUS_MODEL` | `/path/to/model.pt` |
+
+ILMlip code and weights use PolyForm-Noncommercial-1.0.0. Commercial use
+requires a separate upstream license.
+
+The one-shot NEB workflow builds a calculator per image. Resident NEB shares
+one calculator across serial evaluations, and daemon startup loads it after
+fork and exec. These paths don't serialize or copy loaded calculators. The
+upstream C++ and JAX ILMlip calculators can't be pickled or deep-copied.
+
 `tests/test_consumer_roundtrip.py` is the consumer round-trip net: it runs the
 full `run_workdir` pipeline per run mode in a subprocess with
 `VPMDK_TEST_REAL_PYMATGEN=1` (the rest of the suite runs against lightweight

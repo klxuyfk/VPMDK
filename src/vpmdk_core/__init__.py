@@ -456,6 +456,11 @@ from .backends.alphanet import (
 from .backends.alignn import _build_alignn_calculator, _get_alignn_calculator_cls
 from .backends.mace_soyo import _build_mace_soyo_calculator, _get_mace_soyo_calculator_cls
 from .backends.bam import _build_bam_calculator
+from .backends import bam_v2 as _bam_v2_backend
+from .backends import hyff as _hyff_backend
+from .backends import ilmlip as _ilmlip_backend
+from .backends import mena as _mena_backend
+from .backends import mobius as _mobius_backend
 from .backends.chgnet import _build_chgnet_calculator, _load_chgnet_model
 from .backends.eqnorm import (
     _build_eqnorm_calculator,
@@ -753,6 +758,17 @@ from .client import (
     VPMDKClient,
     VPMDKClientError,
 )
+
+_build_bam_v2_calculator = _bam_v2_backend._build_bam_v2_calculator
+_get_bam_v2_calculator_cls = _bam_v2_backend._get_bam_v2_calculator_cls
+_build_hyff_calculator = _hyff_backend._build_hyff_calculator
+_get_hyff_calculator_cls = _hyff_backend._get_hyff_calculator_cls
+_build_ilmlip_calculator = _ilmlip_backend._build_ilmlip_calculator
+_get_ilmlip_calculator_loader = _ilmlip_backend._get_ilmlip_calculator_loader
+_build_mena_calculator = _mena_backend._build_mena_calculator
+_get_mena_calculator_cls = _mena_backend._get_mena_calculator_cls
+_build_mobius_calculator = _mobius_backend._build_mobius_calculator
+_get_mobius_calculator_builder = _mobius_backend._get_mobius_calculator_builder
 
 
 def _format_energy_value(value: float) -> str:

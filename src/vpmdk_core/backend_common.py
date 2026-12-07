@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import inspect
 import os
 import re
@@ -11,7 +12,38 @@ import sys
 import urllib.request
 from dataclasses import dataclass
 from enum import Enum
-from typing import Callable, Dict, Iterable, Mapping, TypeVar
+from typing import Any, Callable, Dict, Iterable, Mapping, TypeVar
+
+
+def _import_optional_calculator(
+    backend: str, module: str, name: str, package: str, source: str = "the pinned Git URL",
+) -> Any:
+    """Load the upstream entry point while keeping its dependency optional."""
+    try:
+        return getattr(importlib.import_module(module), name)
+    except (ImportError, AttributeError) as exc:
+        raise RuntimeError(
+            f"{backend} calculator unavailable. Install {package} from {source} "
+            "as described in the VPMDK backend environment guide."
+        ) from exc
+
+
+def _declare_species(calculator: Any, read_species: Callable[[], Any]) -> None:
+    """Publish optional model metadata for the workdir's shared species check."""
+    import numpy as np
+    from ase.data import atomic_numbers, chemical_symbols
+
+    try:
+        values = np.asarray(read_species())
+        if values.ndim != 1 or not values.size:
+            return
+        if values.dtype.kind in "iu" and np.all((0 < values) & (values < len(chemical_symbols))):
+            calculator._vpmdk_element_types = tuple(chemical_symbols[z] for z in values)
+        elif values.dtype.kind == "U" and all(symbol in atomic_numbers for symbol in values):
+            calculator._vpmdk_element_types = tuple(values.tolist())
+    except Exception:
+        # The upstream metadata is optional and may change between releases.
+        pass
 
 
 # ``scheme://`` prefix marking a remote reference (http(s)://, s3://, gs://,
@@ -120,6 +152,9 @@ _BACKEND_MODEL_POLICIES: Mapping[str, BackendModelPolicy] = {
     # BAM-torch ships no named-model downloader; checkpoints (e.g. the
     # published BAM-MP-core.pkl) are plain local files.
     "BAM": BackendModelPolicy(required=True, local_only=True),
+    "BAM_V2": BackendModelPolicy(required=True, local_only=True),
+    "MENA": BackendModelPolicy(required=True, local_only=True),
+    "MOBIUS": BackendModelPolicy(required=True, local_only=True),
     "EQUFLASH": BackendModelPolicy(required=True, local_only=True),
     "EQUIFORMER_V3": BackendModelPolicy(required=True, local_only=True),
     "DEEPMD": BackendModelPolicy(required=True, local_only=True),
@@ -155,6 +190,8 @@ _BACKEND_MODEL_POLICIES: Mapping[str, BackendModelPolicy] = {
     # unless the upstream-selector group above explicitly delegates them.
     "ALIGNN": BackendModelPolicy(default_value="alignn_ff_mptrj", allow_named=True),
     "CHGNET": BackendModelPolicy(allow_named=True),
+    "HYFF": BackendModelPolicy(default_value="mat-pro", allow_named=True),
+    "ILMLIP": BackendModelPolicy(allow_named=True),
     # matgl.load_model resolves its own registry and Hugging Face identifiers
     # (e.g. owner/model), so slash-qualified registry names are delegated to the
     # loader. A bare suffix-shaped local-path typo (weights.pt) is still rejected
@@ -463,6 +500,11 @@ def _resolve_backend_model_reference(
 
     root = sys.modules["vpmdk_core"]
     name = str(backend).strip().upper()
+    if name == "BAM_V2" and str(model_value or "").strip().lower().endswith(".pkl"):
+        raise ValueError(
+            "BAM_V2 requires a converted PyTorch checkpoint. Convert the .pkl with "
+            "python -m race_v2_torch.convert --ckpt race-v2.1-weights.pkl --out race-v2.1-torch.pt."
+        )
 
     policy = _BACKEND_MODEL_POLICIES.get(name)
     if policy is None:
@@ -550,7 +592,7 @@ def _resolve_backend_model_reference(
         delegate_registry_ids=policy.delegate_registry_ids,
         known_named_models=known_named_models,
         named_model_resolver=named_model_resolver,
-        path_suffixes=_MODEL_PATH_SUFFIXES,
+        path_suffixes=_MODEL_PATH_SUFFIXES + ((".safetensors",) if name == "HYFF" else ()),
         base_dir=base_dir,
     )
 
