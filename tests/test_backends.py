@@ -4988,7 +4988,7 @@ def test_ilmlip_reports_selected_engine_and_device(monkeypatch, capsys, requeste
         ("BAM_V2", "BAM-V2", "BAM_V2_EDGE_CHUNK", "0", "4096"),
     ],
 )
-def test_optional_backend_backend_tags_in_bcar_and_resident_requests(
+def test_optional_backend_tags_in_bcar_and_resident_requests(
     tmp_path, capsys, backend, alias, tag, default, other,
 ):
     bcar = tmp_path / "BCAR"
@@ -5023,7 +5023,7 @@ def test_hyff_resident_keeps_the_model_path_used_for_its_sidecar(tmp_path):
         server.validate_request_backend(resident, {"MODEL": weights.name}, request_base_dir=str(tmp_path))
 
 
-def test_optional_backend_backend_availability_and_capabilities(monkeypatch):
+def test_optional_backend_availability_and_capabilities(monkeypatch):
     for backend, getter in _LAZY_CALCULATOR_GETTERS.items():
         monkeypatch.setattr(vpmdk, getter, lambda backend=backend: None if backend == "ILMLIP" else object())
     specs = {spec.name: spec for spec in vpmdk.list_backends()}
