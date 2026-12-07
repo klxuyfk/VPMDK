@@ -61,6 +61,7 @@ Core charge tags:
 | Tag | Meaning |
 |-----|---------|
 | `WRITE_CHGCAR` | Enable final `CHGCAR` writing |
+| `WRITE_AECCAR0` | Write an optional frozen-core `AECCAR0` with `CHGCAR` |
 | `CHARGE_MLP` | Primary charge-backend selector |
 | `CHARGE_BACKEND` | Legacy alias of `CHARGE_MLP` |
 | `CHARGE_MODEL` | Checkpoint path or model directory |
@@ -224,6 +225,71 @@ Metadata handling:
 
 If metadata is incomplete, the missing species, activation, or SOAP parameters
 must be supplied explicitly.
+
+## Frozen-Core Reference for Bader Analysis
+
+In a calculation directory that writes `CHGCAR`, set `WRITE_AECCAR0=1` in
+`BCAR` and supply the matching PAW `POTCAR`. Its datasets must follow the
+POSCAR ion groups. VPMDK checks the PAW hash prefixes in VASP 6 POSCAR files
+against the hashes available in `POTCAR`. Use datasets with a core/valence
+partition appropriate for the charge model, including its treatment of
+semicore electrons. VPMDK writes
+the frozen-core density on the same final structure and grid as `CHGCAR`.
+In CLI and resident-server runs, VPMDK omits the `Selective dynamics` line,
+coordinate flags, and velocities from `CHGCAR` and `AECCAR0` headers for
+compatibility with `chgsum.pl` and Bader.
+The constraints still apply to the calculation. This option requires
+`WRITE_CHGCAR=1` and is available in both CLI and resident-server mode.
+NEB image-directory runs do not support it.
+
+VPMDK truncates each radial grid after the first sample beyond the last point
+where the frozen-core density magnitude exceeds 10⁻¹⁰ electrons/Å³. Sampling
+is limited to ten billion samples across the per-atom search boxes and one
+million tiles, including periodic images. For a fixed geometry, VPMDK checks this
+limit before calculation. For fixed-cell MD and relaxation, it checks the
+minimum work before calculation and validates the final positions before
+charge prediction. For variable-cell relaxation, VPMDK checks only the final
+structure. The work depends on the FFT grid resolution and the extent of the
+frozen cores in the chosen `POTCAR`. If it exceeds the limit, use a coarser FFT
+grid or a smaller system.
+
+VPMDK writes `CHGCAR` and then `AECCAR0` directly in the work directory.
+Output symlinks are followed. Choose their targets carefully, as VPMDK
+does not check path aliases or the contents of existing outputs. Use one
+writer per work directory. There is no locking, atomic pair update,
+rollback, backup, or `SIGTERM` deferral. A failed or interrupted run
+can leave incomplete or mixed outputs.
+
+If `WRITE_CHGCAR=1` is used alone and an `AECCAR0` entry already exists,
+VPMDK warns and continues. If the structure or grid changed, refresh
+`AECCAR0` before using it as a Bader reference.
+
+With the VTST `chgsum.pl` script and Henkelman Bader installed, build the
+reference and run the analysis. Bader 1.05 can stop with
+`Divide by zero in matrix inverse` when reading CHGCAR files written by ASE
+or another writer. Use the files from the VPMDK export below.
+
+```bash
+chgsum.pl AECCAR0 CHGCAR
+bader CHGCAR -ref CHGCAR_sum
+```
+
+The sum defines the Bader basins, and the predicted valence density in
+`CHGCAR` is integrated over those basins. The sum approximates the all-electron
+reference because it uses an ML valence density instead of a reconstructed
+`AECCAR2`. Refine `NGXF`, `NGYF`, and `NGZF` until the integrated core charge and
+Bader charges converge. Larger grids can be necessary to resolve density
+near a nucleus.
+
+Frozen-core density can restore missing nuclear maxima in a valence-only
+reference. Genuine non-nuclear maxima can persist after adding it. More
+Bader maxima than atoms is a reason to inspect the basins for non-nuclear
+maxima. In the example, `bader.log` lists the count as
+`NUMBER OF BADER MAXIMA FOUND`. A matching count alone cannot establish where
+the maxima are.
+
+See the [Bader example](https://github.com/klxuyfk/VPMDK/blob/main/examples/bader_chgcar_charge3net/README.md)
+for an executable workflow.
 
 ## Python API
 

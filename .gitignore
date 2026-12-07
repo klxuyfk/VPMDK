@@ -19,6 +19,9 @@ examples/**/OSZICAR
 examples/**/OUTCAR
 examples/**/XDATCAR
 examples/**/CHGCAR
+examples/**/AECCAR0
+examples/**/CHGCAR_sum
+examples/**/POTCAR
 examples/**/vasprun.xml
 examples/**/energy.csv
 examples/**/*.lammpstrj
@@ -31,3 +34,4 @@ examples/**/model.pth
 examples/**/model.pt2
 examples/**/model.pt2.json
 examples/mace_soyo_aoti/output/
+examples/bader_chgcar_charge3net/output/

@@ -425,6 +425,21 @@ def test_server_input_error_maps_to_remote_input_and_cli_exit_one(
     assert "POSCAR not found" in captured.err
 
 
+def test_server_aeccar0_missing_potcar_is_input_error(tmp_path: Path, prepare_inputs):
+    socket_path = tmp_path / "server.sock"
+    workdir = tmp_path / "request"
+    workdir.mkdir()
+    prepare_inputs(workdir, extra_bcar={"WRITE_CHGCAR": "1", "WRITE_AECCAR0": "1"})
+    _, thread = _start_server(socket_path)
+    try:
+        with pytest.raises(RemoteInputError, match="WRITE_AECCAR0 requires a POTCAR"):
+            VPMDKClient(str(socket_path)).run(str(workdir))
+    finally:
+        _stop_server(socket_path, thread)
+    assert not (workdir / "OUTCAR").exists()
+    assert not (workdir / "CHGCAR").exists()
+
+
 def test_unsupported_config_notimplemented_maps_to_input_error(tmp_path: Path):
     # An unsupported INCAR config/mode (e.g. VTST ICHAIN!=0) raises
     # NotImplementedError. That is a permanent fix-your-input condition -- not a
@@ -5039,6 +5054,253 @@ def test_daemon_startup_failure_strips_the_error_marker(tmp_path: Path, capsys, 
     err = capsys.readouterr().err
     assert "daemon failed to start: RuntimeError: boom" in err
     assert "ERROR:RuntimeError" not in err
+
+
+@pytest.mark.parametrize("held_open", [False, True], ids=["closes-pipe", "helper-holds-pipe"])
+def test_daemon_startup_reports_multiline_backend_error_across_pipe_reads(held_open: bool):
+    body = "Model initialization failed\n" + "モデルの詳細\n" * 400 + "Check the checkpoint path."
+    read_fd, write_fd = os.pipe()
+    extra_writer = os.dup(write_fd) if held_open else None
+    startup = server_module._DaemonStartup(read_fd)
+    os.write(write_fd, b"PID:123\n")
+
+    def write_error() -> None:
+        with contextlib.suppress(BrokenPipeError):
+            server_module._write_daemon_startup_error(write_fd, body)
+
+    writer = threading.Thread(target=write_error)
+    writer.start()
+    try:
+        assert startup.poll(1)
+        assert startup.pid == 123
+        assert startup.message is None  # The complete message exceeds a single read.
+        deadline = time.monotonic() + 3
+        while startup.message is None and time.monotonic() < deadline:
+            startup.poll(0.05)
+        assert startup.message == f"ERROR:{body}"
+        if held_open:
+            assert not startup.closed
+    finally:
+        os.close(read_fd)
+        if extra_writer is not None:
+            os.close(extra_writer)
+        writer.join(timeout=3)
+    assert not writer.is_alive()
+
+
+def test_daemon_launcher_keeps_inherited_ignored_signal():
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        with server_module._launcher_signal_handlers(lambda *_: None):
+            assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_daemon_launcher_preserves_a_received_error_when_signalled_during_reaping(monkeypatch):
+    payload = b"Model initialization failed\nCheck the checkpoint path."
+    error = f"ERROR:{payload.decode()}"
+
+    def receive_error(startup, timeout):
+        startup.pending.extend(payload)
+        startup.error_size = len(payload)
+        startup.message = startup.received_error()
+        return True
+
+    monkeypatch.setattr(os, "fork", lambda: 1234)
+    monkeypatch.setattr(server_module._DaemonStartup, "poll", receive_error)
+    monkeypatch.setattr(
+        server_module, "_reap_with_deadline", lambda *a, **k: signal.raise_signal(signal.SIGTERM),
+    )
+    monkeypatch.setattr(
+        server_module, "_cancel_daemon_start",
+        lambda *a: pytest.fail("a completed startup error was overridden by cancellation"),
+    )
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert server_module._daemonize("unused.log", []) == (True, None, error)
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.parametrize(("notification", "status", "diagnostic"), [
+    (b"", 128 + signal.SIGTERM, "startup interrupted by SIGTERM"),
+    (b"READY:server started\n", 0, "server started"),
+    (b"ERROR:12\nbackend died", 1, "daemon failed to start: backend died"),
+], ids=["eof", "ready", "error"])
+def test_daemon_launcher_handles_signal_during_startup_notification(
+    tmp_path, monkeypatch, capsys, notification, status, diagnostic,
+):
+    read_fd, write_fd = os.pipe()
+    if notification:
+        os.write(write_fd, notification)
+    poll = server_module._DaemonStartup.poll
+
+    def poll_and_signal(startup, timeout):
+        assert poll(startup, timeout)
+        signal.raise_signal(signal.SIGTERM)
+        return True
+
+    sent = []
+    reaped = []
+    monkeypatch.setattr(os, "pipe", lambda: (read_fd, write_fd))
+    monkeypatch.setattr(os, "fork", lambda: 1234)
+    monkeypatch.setattr(server_module._DaemonStartup, "poll", poll_and_signal)
+    monkeypatch.setattr(server_module, "_signal_starting_daemon", lambda pid, sig: sent.append(sig))
+    monkeypatch.setattr(server_module, "_wait_for_daemon_exit", lambda *a, **k: True)
+    monkeypatch.setattr(server_module, "_reap_with_deadline", lambda pid, *a, **k: reaped.append(pid))
+    args = SimpleNamespace(
+        dir=str(tmp_path), bcar=None, socket=str(tmp_path / "server.sock"),
+        idle_timeout=0.0, daemon=True, log_file=None,
+    )
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert server_module.serve_cli(args) == status
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+    output = capsys.readouterr()
+    assert diagnostic in (output.out if status == 0 else output.err)
+    assert sent == ([signal.SIGTERM] if status == 128 + signal.SIGTERM else [])
+    assert reaped == [1234]
+
+
+@pytest.mark.parametrize("complete", [False, True], ids=["truncated", "completed"])
+def test_daemon_launcher_reports_error_completed_during_cancellation(monkeypatch, complete: bool):
+    first = b"Model initialization failed\n"
+    last = b"Check the checkpoint path."
+    read_fd, write_fd = os.pipe()
+    poll = server_module._DaemonStartup.poll
+
+    def receive_partial_error(startup, timeout):
+        assert poll(startup, timeout)
+        assert startup.pending == first
+        assert startup.message is None
+        signal.raise_signal(signal.SIGTERM)
+        return True
+
+    with os.fdopen(os.dup(write_fd), "wb", buffering=0) as notifier:
+        notifier.write(f"ERROR:{len(first) + len(last)}\n".encode() + first)
+
+        def cancel(pid, startup):
+            if complete:
+                notifier.write(last)
+            notifier.close()
+            assert poll(startup, 0)
+            return True
+
+        monkeypatch.setattr(os, "pipe", lambda: (read_fd, write_fd))
+        monkeypatch.setattr(os, "fork", lambda: 1234)
+        monkeypatch.setattr(server_module._DaemonStartup, "poll", receive_partial_error)
+        monkeypatch.setattr(server_module, "_cancel_daemon_start", cancel)
+        previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        try:
+            if complete:
+                assert server_module._daemonize("unused.log", []) == (
+                    True, None, "ERROR:" + (first + last).decode(),
+                )
+            else:
+                with pytest.raises(server_module._DaemonStartCancelled, match="interrupted by SIGTERM"):
+                    server_module._daemonize("unused.log", [])
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.parametrize("term_failure", [None, "send", "wait"])
+def test_daemon_cancellation_returns_signal_exit_if_shutdown_is_unconfirmed(
+    tmp_path, monkeypatch, capsys, term_failure,
+):
+    sent = []
+
+    def send(pid, sig):
+        sent.append(sig)
+        if sig == signal.SIGTERM and term_failure == "send":
+            raise OSError("SIGTERM failed")
+
+    def wait(pid, startup, timeout, *, wait_for_group):
+        if wait_for_group and term_failure == "wait":
+            raise OSError("SIGTERM wait failed")
+        return False
+
+    monkeypatch.setattr(server_module, "_signal_starting_daemon", send)
+    monkeypatch.setattr(server_module, "_wait_for_daemon_exit", wait)
+    monkeypatch.setattr(server_module, "_reap_with_deadline", lambda *a, **k: None)
+
+    def cancel(*args, **kwargs):
+        stopped = server_module._cancel_daemon_start(1234, server_module._DaemonStartup(-1))
+        raise server_module._DaemonStartCancelled(signal.SIGTERM, stopped)
+
+    monkeypatch.setattr(server_module, "_daemonize", cancel)
+    args = SimpleNamespace(
+        dir=str(tmp_path), bcar=None, socket=str(tmp_path / "server.sock"),
+        idle_timeout=0.0, daemon=True, log_file=None,
+    )
+    assert server_module.serve_cli(args) == 128 + signal.SIGTERM
+    assert sent == [signal.SIGTERM, signal.SIGKILL]
+    assert "daemon may still be shutting down" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["normal", "ignore-term", "fork-helper"])
+def test_daemon_launcher_cancels_or_reports_dead_startup(tmp_path: Path, mode: str):
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import os, signal, sys, time\n"
+        "from pathlib import Path\n"
+        "root, mode = Path(sys.argv[1]), sys.argv[2]\n"
+        "if mode == 'ignore-term':\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "elif mode == 'fork-helper':\n"
+        "    pid = os.fork()\n"
+        "    if pid == 0:\n"
+        "        time.sleep(60)\n"
+        "        os._exit(0)\n"
+        "    (root / 'helper').write_text(str(pid))\n"
+        "(root / 'daemon').write_text(str(os.getpid()))\n"
+        "time.sleep(60)\n"
+    )
+    launcher_script = (
+        "import sys\n"
+        "from vpmdk_core import server\n"
+        "try:\n"
+        "    _, _, message = server._daemonize(sys.argv[1], [sys.executable, *sys.argv[2:]])\n"
+        "except server._DaemonStartCancelled as exc:\n"
+        "    print(exc, file=sys.stderr)\n"
+        "    sys.exit(128 + exc.signum)\n"
+        "print(message, file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    src = Path(server_module.__file__).resolve().parents[1]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join((str(src), os.environ.get("PYTHONPATH", ""))))
+    with subprocess.Popen(
+        [sys.executable, "-c", launcher_script, str(tmp_path / "server.log"), str(child),
+         str(tmp_path), mode],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    ) as launcher:
+        try:
+            marker = tmp_path / "daemon"
+            _wait_for(lambda: bool(marker.exists() and marker.stat().st_size), timeout=45)
+            daemon_pid = int(marker.read_text())
+            if mode == "fork-helper":
+                os.kill(daemon_pid, signal.SIGTERM)
+                _, error = launcher.communicate(timeout=8)
+                assert launcher.returncode == 1, error
+                assert "daemon exited before reporting readiness" in error
+            else:
+                launcher.send_signal(signal.SIGTERM)
+                _, error = launcher.communicate(timeout=8)
+                assert launcher.returncode == 128 + signal.SIGTERM, error
+                assert "startup interrupted by SIGTERM" in error
+            assert server_module._starting_daemon_exited(daemon_pid)
+        finally:
+            if launcher.poll() is None:
+                launcher.kill()
+            for name in ("daemon", "helper"):
+                pidfile = tmp_path / name
+                if pidfile.exists() and pidfile.stat().st_size:
+                    pid = int(pidfile.read_text())
+                    if not server_module._starting_daemon_exited(pid):
+                        with contextlib.suppress(ProcessLookupError):
+                            os.kill(pid, signal.SIGKILL)
 
 
 def test_externally_deleted_socket_with_live_server_refuses_before_load(

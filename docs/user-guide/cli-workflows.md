@@ -270,6 +270,7 @@ Mode-specific outputs:
 - `lammps.lammpstrj`: MD when requested
 - `energy.csv`: relaxation when requested
 - `CHGCAR`: final structure only, when requested
+- `AECCAR0`: frozen-core density on the final `CHGCAR` grid when `WRITE_AECCAR0=1`
 
 ## Charge Density After the Run
 

@@ -117,16 +117,31 @@ FAIRCHEM_TASK=omat
 
 ## MatGL and M3GNet
 
-MatGL 3 and later use PyTorch Geometric. To use the VPMDK default,
-`M3GNet-PES-MatPES-PBE-2025.2`, install a current MatGL environment that
-can load the [upstream checkpoint](https://huggingface.co/materialyze/M3GNet-PES-MatPES-PBE-2025.2).
+The default `M3GNet-PES-MatPES-PBE-2025.2` checkpoint and
+`M3GNet-PES-MatPES-r2SCAN-2025.2` require MatGL 4.1.0 or later. MatGL 4.1.0
+introduced the three-body parent-bond fix used to train these versions.
+See the [PBE checkpoint revision](https://huggingface.co/materialyze/M3GNet-PES-MatPES-PBE-2025.2/commit/a972e0dd982eaf2a4cf1e5c8de2c9e78c0013f72)
+and [r2SCAN manifest](https://huggingface.co/materialyze/M3GNet-PES-MatPES-r2SCAN-2025.2/blob/main/model.json).
+Earlier MatGL releases can produce incorrect results with those weights.
 
 ```bash
-pip install "matgl>=3"
+python -m pip install "matgl==4.1.4" "torch-geometric==2.8.1"
 ```
 
-The default checkpoint was verified on CPU with MatGL 4.1.4, PyTorch 2.8,
-and PyTorch Geometric 2.8.1 on a two-atom diamond Si single point.
+The tested CPU stack used Python 3.13, PyTorch 2.8.0, ASE 3.27.0, and the
+versions above. On a displaced and strained two-atom diamond Si cell,
+VPMDK's default load path agreed with MatGL's ASE calculator on energy,
+forces, and the full stress tensor with `MODEL` omitted. The integration check
+runs with real pymatgen in a subprocess. Enable it with:
+
+```bash
+VPMDK_TEST_MATGL_DEFAULT=1 pytest -m integration -k matgl_default_cpu_matches_ase
+```
+
+For reproducible runs, download the linked
+checkpoint revision and set `MODEL` to its local directory. At runtime,
+VPMDK checks the version for an omitted `MODEL` or the default model name.
+For other selectors, use a MatGL release compatible with the chosen checkpoint.
 
 Older DGL-based MatGL environments require a matching Torch/DGL stack and a
 compatible legacy model directory selected explicitly with `MODEL`. CUDA builds

@@ -53,6 +53,7 @@ the complete authority and mismatch behavior.
 | `WRITE_PSEUDO_SCF` | echo pseudo electronic-step blocks into compatibility files | `0` |
 | `WRITE_OSZICAR_PSEUDO_SCF` | legacy alias of `WRITE_PSEUDO_SCF` | none |
 | `WRITE_CHGCAR` | run charge-density prediction after the main run | `0` |
+| `WRITE_AECCAR0` | also write a frozen-core `AECCAR0` from the workdir's PAW `POTCAR` on the same grid; requires `WRITE_CHGCAR=1` | `0` |
 | `FORCE_CONSTANTS_DISPLACEMENT` | VPMDK finite-difference displacement in Angstrom for `IBRION=7`/`8`; `IBRION=5`/`6` use `POTIM` instead | `0.01`; must be at least `1e-6` Angstrom and a plain number (a corrupted token such as `1D-2` is rejected, not read as its leading digits) |
 
 See

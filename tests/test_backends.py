@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from contextlib import contextmanager
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 import vpmdk
 from vpmdk_core.api import _BASE_CAPABILITIES
+from vpmdk_core.backends import m3gnet
 from vpmdk_core.backends import misc as backend_misc
 
 
@@ -665,6 +667,18 @@ def test_orb_remote_uri_and_compile_reach_the_model_factory(
     assert seen["compile"] is expected
 
 
+def test_orb_omitted_model_uses_the_factory_default_weights(monkeypatch: pytest.MonkeyPatch):
+    url = "https://example.invalid/orb-default.ckpt"
+
+    def factory(*, weights_path=url, **kwargs):
+        assert weights_path == url
+        return object()
+
+    monkeypatch.setattr(vpmdk, "ORBCalculator", lambda model, device=None: model)
+    monkeypatch.setattr(vpmdk, "ORB_PRETRAINED_MODELS", {vpmdk.DEFAULT_ORB_MODEL: factory})
+    vpmdk._build_orb_calculator({})
+
+
 def test_shared_model_resolver_never_treats_matlantis_path_shape_as_local(
     tmp_path: Path,
 ):
@@ -1167,6 +1181,45 @@ def test_matgl_2_pes_calculator_name_is_supported():
     )
 
 
+@pytest.mark.parametrize("selector", [None, " M3GNet-pes-matpes-pbe-2025.2 "])
+def test_matgl_default_rejects_older_release(monkeypatch, selector):
+    monkeypatch.setattr(m3gnet, "version", lambda _: "4.0.3")
+    with pytest.raises(RuntimeError, match=r"requires matgl>=4\.1\.0.*4\.0\.3"):
+        m3gnet._check_default_matgl_version(selector)
+
+
+def test_matgl_default_allows_development_release(monkeypatch):
+    monkeypatch.setattr(m3gnet, "version", lambda _: "4.1.0.dev1")
+    m3gnet._check_default_matgl_version(None)
+
+
+def test_matgl_default_warns_when_version_metadata_is_missing(monkeypatch):
+    def missing(_):
+        raise PackageNotFoundError("matgl")
+
+    monkeypatch.setattr(m3gnet, "version", missing)
+    with pytest.warns(RuntimeWarning, match="Cannot verify the MatGL version"):
+        m3gnet._check_default_matgl_version(None)
+
+
+def test_matgl_default_warns_when_packaging_is_unavailable(monkeypatch):
+    monkeypatch.setitem(sys.modules, "packaging.version", None)
+    with pytest.warns(RuntimeWarning, match="Cannot verify the MatGL version"):
+        m3gnet._check_default_matgl_version(None)
+
+
+@pytest.mark.parametrize("selector", ["./M3GNet-PES-MatPES-PBE-2025.2", "materialyze/M3GNet-PES-MatPES-PBE-2025.2"])
+def test_matgl_other_selectors_skip_version_lookup(monkeypatch, selector):
+    monkeypatch.setattr(m3gnet, "version", lambda _: pytest.fail("Unexpected version lookup"))
+    m3gnet._check_default_matgl_version(selector)
+
+
+@pytest.fixture
+def compatible_matgl_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(m3gnet, "version", lambda name: "4.1.4")
+
+
+@pytest.mark.usefixtures("compatible_matgl_version")
 def test_matgl_pes_calculator_loads_default_potential(monkeypatch: pytest.MonkeyPatch):
     seen: dict[str, object] = {}
 
@@ -1195,6 +1248,7 @@ def test_matgl_pes_calculator_loads_default_potential(monkeypatch: pytest.Monkey
 
 @pytest.mark.parametrize("selection", ["default", "local", "named"])
 @pytest.mark.parametrize("supports_device", [True, False])
+@pytest.mark.usefixtures("compatible_matgl_version")
 def test_matgl_model_classification_and_device_signature_matrix(
     selection: str,
     supports_device: bool,
@@ -1301,6 +1355,7 @@ def test_matgl_potential_is_moved_to_requested_device(
     assert moves == ["cpu"]
 
 
+@pytest.mark.usefixtures("compatible_matgl_version")
 def test_matgl_potential_move_tolerates_missing_to(monkeypatch: pytest.MonkeyPatch):
     # A loaded object without a torch-style .to (older/stub loaders) must not
     # crash the builder; it is used as-is.
@@ -1672,6 +1727,7 @@ def test_matgl_loaded_potential_retries_without_device_before_path_fallback(
     ]
 
 
+@pytest.mark.usefixtures("compatible_matgl_version")
 def test_matgl_default_potential_retries_without_device(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -4384,6 +4440,7 @@ def test_deepmd_missing_model_raises(tmp_path: Path, monkeypatch: pytest.MonkeyP
         vpmdk._build_deepmd_calculator({"MODEL": str(missing_path)})
 
 
+@pytest.mark.usefixtures("compatible_matgl_version")
 def test_matgl_stress_unit_is_pinned_through_one_forwarding_hop(
     monkeypatch: pytest.MonkeyPatch,
 ):
