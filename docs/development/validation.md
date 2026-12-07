@@ -354,29 +354,28 @@ resident server in two structure orders. Set `VPMDK_ORB_REFERENCE_MODEL` to
 `orb-v3-conservative-20-omat-20250404.ckpt` and `OMP_NUM_THREADS=1` to reproduce
 the single-thread validation. Server cases require POSIX Unix sockets.
 
-`tests/integration/test_matbench_backends.py` checks finite energy, forces, and
-stress on a two-atom silicon cell (5.43 Å lattice constant) from the Python API,
-`OUTCAR`, and `vasprun.xml`. For identified reference checkpoints it also
-compares the energies with measured reference values. To opt in
-after following the [environment recipes](backend-environments.md#matbench-discovery-backends),
-set the corresponding variable in each backend environment. Use an absolute
-path for any local checkpoint. This command runs the Mena case on CPU.
+The single-point tests below check finite energy, forces, and stress on a
+two-atom silicon cell (5.43 Å lattice constant) from the Python API,
+`OUTCAR`, and `vasprun.xml`. For identified reference checkpoints they also
+compare the energies with measured reference values. To opt in, set the
+corresponding variable in the backend's environment. Use an absolute path
+for any local checkpoint. This command runs the Mena case on CPU.
 
 ```bash
 VPMDK_MENA_MODEL=/path/to/mena-lam6-v1.pt \
-  python -m pytest -m integration tests/integration/test_matbench_backends.py -k MENA
+  python -m pytest -m integration tests/integration/test_mena.py
 ```
 
 The checks use CPU. Cases skip when the model variable, local checkpoint, or
 optional package is missing.
 
-| Backend | Model variable | Example value |
-| --- | --- | --- |
-| HyFF | `VPMDK_HYFF_MODEL` | `mat-pro` or `/path/to/weights.safetensors` |
-| Mena | `VPMDK_MENA_MODEL` | `/path/to/mena-lam6-v1.pt` |
-| Möbius | `VPMDK_MOBIUS_MODEL` | `/path/to/model.pt` |
-| BAM-V2 | `VPMDK_BAM_V2_MODEL` | `/path/to/race-v2.1-torch.pt` |
-| ILMlip | `VPMDK_ILMLIP_MODEL` | `OAM-S-mpa` or `/path/to/OAM-S-mpa.pt` |
+| Environment recipe | Test under `tests/integration/` | Model variable | Example value |
+| --- | --- | --- | --- |
+| [BAM-V2](backend-environments.md#bam-v2) | `test_bam_v2.py` | `VPMDK_BAM_V2_MODEL` | `/path/to/race-v2.1-torch.pt` |
+| [HyFF](backend-environments.md#hyff) | `test_hyff.py` | `VPMDK_HYFF_MODEL` | `mat-pro` or `/path/to/weights.safetensors` |
+| [ILMlip](backend-environments.md#ilmlip) | `test_ilmlip.py` | `VPMDK_ILMLIP_MODEL` | `OAM-S-mpa` or `/path/to/OAM-S-mpa.pt` |
+| [Mena](backend-environments.md#mena-lam-6) | `test_mena.py` | `VPMDK_MENA_MODEL` | `/path/to/mena-lam6-v1.pt` |
+| [Möbius](backend-environments.md#mobius-oam) | `test_mobius.py` | `VPMDK_MOBIUS_MODEL` | `/path/to/model.pt` |
 
 ILMlip code and weights use PolyForm-Noncommercial-1.0.0. Commercial use
 requires a separate upstream license.

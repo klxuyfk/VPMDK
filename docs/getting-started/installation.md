@@ -100,15 +100,18 @@ Common packages:
 - `orb-models` for `MLP=ORB`
 - `upet` for `MLP=UPET`
 - `TACE` for `MLP=TACE`
-- HyFF (`MLP=HYFF`), Mena-Lab (`MLP=MENA`), RUNE Möbius (`MLP=MOBIUS`), and
-  BAM-V2 (`MLP=BAM_V2`) are distributed from Git rather than PyPI. Install
-  them from the pinned Git URLs in the
-  [backend environment recipes](../development/backend-environments.md#matbench-discovery-backends).
-  HyFF requires Python 3.11 or newer.
+- HyFF for `MLP=HYFF`. Install from the pinned Git URL in the
+  [HyFF recipe](../development/backend-environments.md#hyff). Requires Python 3.11 or newer.
+- Mena-Lab for `MLP=MENA`. Install from the pinned Git URL in the
+  [Mena-LAM-6 recipe](../development/backend-environments.md#mena-lam-6).
+- RUNE for `MLP=MOBIUS`. Install from the pinned Git URL in the
+  [Möbius recipe](../development/backend-environments.md#mobius-oam).
+- BAM-V2 for `MLP=BAM_V2`. Install from the pinned Git URL in the
+  [BAM-V2 recipe](../development/backend-environments.md#bam-v2). Requires Python 3.12 or newer.
 - `ilmlip==1.0.0` from PyPI for `MLP=ILMLIP`. ILMlip code and weights use
   PolyForm-Noncommercial-1.0.0, and commercial use requires a separate upstream
-  license. BAM-V2 and ILMlip require Python 3.12 or newer. VPMDK itself supports
-  Python 3.10 and newer.
+  license. Requires Python 3.12 or newer. See the
+  [ILMlip recipe](../development/backend-environments.md#ilmlip).
 - the official `equflash` package, which exposes
   `GGNN.common.calculator.UCalculator`, plus a local EquFlash or EquFlashV2
   checkpoint for `MLP=EQUFLASH`
