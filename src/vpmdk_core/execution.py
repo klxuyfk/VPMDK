@@ -478,7 +478,9 @@ def execute_md(
             "or choose a positive temperature ramp."
         )
 
-    if config.temperature <= 0:
+    if config.compat is not None and config.compat.use_initial_velocities:
+        print("Using initial velocities from POSCAR.")
+    elif config.temperature <= 0:
         velocities = atoms.get_velocities()
         if velocities is None:
             atoms.set_velocities([[0.0, 0.0, 0.0] for _ in range(len(atoms))])

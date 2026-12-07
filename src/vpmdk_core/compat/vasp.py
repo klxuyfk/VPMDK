@@ -55,6 +55,7 @@ class VaspMDConfig:
 
     isif: int | None = 0
     mdalgo: int | None = None
+    use_initial_velocities: bool = False
 
 
 def determine_vasp_fft_grid(reference, incar):
