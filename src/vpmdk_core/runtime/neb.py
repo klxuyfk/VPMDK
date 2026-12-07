@@ -14,6 +14,7 @@ from typing import Any, Dict, List
 import numpy as np
 from ase.calculators.calculator import Calculator
 
+from ..io.inputs import _read_poscar_velocities
 
 _NEB_IMAGE_DIR_RE = re.compile(r"^\d+$")
 _DEFAULT_VTST_SPRING = -5.0
@@ -1167,6 +1168,14 @@ def run_neb_images(
                             nsw=settings.nsw,
                         )
                     elif settings.ibrion == 0:
+                        from ..cli import _read_workdir_input
+
+                        initial_velocities = _read_workdir_input(
+                            "Failed to read POSCAR velocities",
+                            lambda: _read_poscar_velocities(
+                                root._resolve_neb_image_structure_path(image_dir), len(atoms)
+                            ),
+                        )
                         root.run_md(
                             atoms,
                             image_calculator,
@@ -1185,6 +1194,7 @@ def run_neb_images(
                             write_lammps_traj=write_lammps_traj,
                             lammps_traj_interval=lammps_traj_interval,
                             pstress=settings.pstress,
+                            initial_velocities=initial_velocities,
                         )
         with root._working_directory(workdir_abs):
             image_results = root._collect_neb_image_results(image_dirs, potcar_path=potcar_path_abs)

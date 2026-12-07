@@ -20,6 +20,7 @@ from .core_density import (
     validate_frozen_core_geometry,
     validate_frozen_core_grid,
 )
+from .io.inputs import _read_poscar_velocities
 
 
 def _root():
@@ -697,6 +698,10 @@ def run_workdir(
                         nsw=settings.nsw,
                     )
             elif settings.ibrion == 0:
+                initial_velocities = _read_workdir_input(
+                    "Failed to read POSCAR velocities",
+                    lambda: _read_poscar_velocities(poscar_path, len(atoms)),
+                )
                 with root._working_directory(workdir_abs):
                     root.run_md(
                         atoms,
@@ -713,6 +718,7 @@ def run_workdir(
                         write_lammps_traj=write_lammps_traj,
                         lammps_traj_interval=lammps_traj_interval,
                         pstress=settings.pstress,
+                        initial_velocities=initial_velocities,
                     )
             else:
                 if settings.ibrion == 44:

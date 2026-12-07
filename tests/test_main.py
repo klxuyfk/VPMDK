@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 import numpy as np
-from ase import Atoms
+from ase import Atoms, units
 from ase.calculators.calculator import Calculator, all_changes
-from ase.constraints import FixAtoms
+from ase.constraints import FixAtoms, FixCartesian, FixScaled
 
 import vpmdk
 import vpmdk.compat.vasp as vasp_compat
@@ -762,6 +762,108 @@ def test_run_force_constants_uses_raw_forces_with_constraints(
         for row in root.findall("./calculation/varray[@name='forces']/v")
     ]
     assert recorded_forces[1] == pytest.approx([-stiffness, -0.2 * stiffness, 0.0])
+
+
+@pytest.mark.parametrize("ibrion", [5, 6, 7, 8])
+@pytest.mark.parametrize("constraint_case", ["none", "fixed-atom", "fixed-axes", "all-fixed"])
+def test_force_constant_outcar_modes_and_elastic_warning(tmp_path, monkeypatch, capsys, ibrion, constraint_case):
+    atoms = Atoms("HHe", positions=[[1., 1., 1.], [2., 2., 2.]], cell=[5.] * 3, pbc=True)
+    free = np.ones((2, 3), dtype=bool)
+    if constraint_case == "fixed-atom":
+        atoms.set_constraint(FixAtoms(indices=[1]))
+        free[1] = False
+    elif constraint_case == "fixed-axes":
+        atoms.cell[1, 0] = 0.25
+        atoms.set_constraint([FixCartesian(0, mask=[False, True, False]), FixScaled(0, mask=[False, False, True])])
+        free[0, 1:] = False
+    elif constraint_case == "all-fixed":
+        atoms.set_constraint(FixAtoms(indices=[0, 1]))
+        free[:] = False
+    # K/m is diagonal, with distinct entries and one unstable direction.
+    mass_normalized_stiffness = np.array([[25., 16., 9.], [4., 1., -4.]])
+    stiffness = atoms.get_masses()[:, None] * mass_normalized_stiffness
+    equilibrium = atoms.positions.copy()
+
+    class HarmonicCalculator(Calculator):
+        implemented_properties = ["energy", "forces", "stress"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            delta = atoms.positions - equilibrium
+            self.results = {
+                "energy": float(0.5 * np.sum(stiffness * delta**2)),
+                "forces": -stiffness * delta,
+                "stress": np.zeros(6),
+            }
+
+    monkeypatch.chdir(tmp_path)
+    vpmdk.run_force_constants(atoms, HarmonicCalculator(), isif=3, ibrion=ibrion)
+    outcar = (tmp_path / "OUTCAR").read_text()
+    assert "Eigenvectors after division by SQRT(mass)" not in outcar
+    lines = outcar.splitlines()
+    header = lines.index(" Eigenvectors and eigenvalues of the dynamical matrix")
+    assert not lines[header + 2].strip() and not lines[header + 3].strip()
+    indices = [i for i, line in enumerate(lines) if re.match(r"^\s+\d+ (f  =|f/i=)", line)]
+    expected_dofs = np.flatnonzero(free)
+    assert len(indices) == len(expected_dofs)
+    for i, dof in zip(indices, expected_dofs):
+        stiffness_over_mass = mass_normalized_stiffness.flat[dof]
+        assert ("f/i=" in lines[i]) == (stiffness_over_mass < 0)
+        fields = re.search(r"([\d.]+) THz\s+([\d.]+) 2PiTHz\s+([\d.]+) cm-1\s+([\d.]+) meV", lines[i])
+        assert fields is not None
+        expected_thz = 15.6333 * np.sqrt(abs(stiffness_over_mass))
+        np.testing.assert_allclose(list(map(float, fields.groups())),
+                                   expected_thz * np.array([1., 2 * np.pi, 33.35641, 4.135667]), rtol=3e-6)
+        mode_rows = lines[i + 2:i + 4]
+        for row, free_axes in zip(mode_rows, free):
+            assert len(row) == 73
+            for axis in range(3):
+                component = row[35 + axis * 12:47 + axis * 12]
+                if not free_axes[axis]:
+                    assert component == f"{0:12d}"
+        xyz_dx = np.array([row.split() for row in mode_rows], dtype=float)
+        np.testing.assert_allclose(xyz_dx[:, :3], equilibrium)
+        np.testing.assert_array_equal(np.abs(xyz_dx[:, 3:]).ravel(), np.eye(6)[dof])
+    hessian = ET.parse(tmp_path / "vasprun.xml").findall("./dynmat/varray[@name='hessian']/v")
+    np.testing.assert_allclose([np.fromstring(row.text, sep=" ") for row in hessian],
+                               -np.diag(mass_normalized_stiffness.ravel()), atol=1e-8)
+    assert ("does not calculate elastic constants" in capsys.readouterr().out) == (ibrion == 6)
+    assert "TOTAL ELASTIC MODULI" not in outcar
+
+
+@pytest.mark.parametrize("ibrion", [5, 6, 7, 8])
+def test_force_constant_outputs_share_symmetric_hessian(tmp_path, monkeypatch, ibrion):
+    atoms = Atoms("HHe", positions=[[1., 1., 1.], [2., 2., 2.]], cell=[5.] * 3, pbc=True)
+    equilibrium = atoms.positions.copy()
+    derivative = np.diag([9., 8., 7., 6., 5., 4.])
+    derivative[0, 4] = 3.0
+    derivative[4, 0] = 1.0
+    masses = np.repeat(atoms.get_masses(), 3)
+    mass_factors = np.sqrt(np.outer(masses, masses))
+
+    class AsymmetricForces(Calculator):
+        implemented_properties = ["energy", "forces", "stress"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            delta = (atoms.positions - equilibrium).ravel()
+            self.results = {
+                "energy": 0.0,
+                "forces": (-derivative @ delta).reshape(-1, 3),
+                "stress": np.zeros(6),
+            }
+
+    monkeypatch.chdir(tmp_path)
+    raw = vpmdk.run_force_constants(atoms, AsymmetricForces(), ibrion=ibrion)
+    np.testing.assert_allclose(raw.transpose(0, 2, 1, 3).reshape(6, 6), derivative)
+    rows = ET.parse(tmp_path / "vasprun.xml").findall("./dynmat/varray[@name='hessian']/v")
+    hessian = np.array([np.fromstring(row.text, sep=" ") for row in rows])
+    np.testing.assert_array_equal(hessian, hessian.T)
+    np.testing.assert_allclose(hessian, -(derivative + derivative.T) / (2.0 * mass_factors))
+    frequencies = np.sqrt(np.linalg.eigvalsh(-hessian)[::-1]) * 1000.0 * units.fs / (2.0 * np.pi)
+    outcar = (tmp_path / "OUTCAR").read_text()
+    printed = [float(value) for value in re.findall(r"^\s+\d+ f  =\s+([\d.]+) THz", outcar, re.M)]
+    np.testing.assert_allclose(printed, frequencies, atol=5.1e-7, rtol=0)
 
 
 def test_main_ibrion5_uses_potim_and_nfree2_for_finite_difference_fc(

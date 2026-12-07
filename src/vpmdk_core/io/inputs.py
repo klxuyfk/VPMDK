@@ -7,6 +7,7 @@ import re
 import stat as stat_module
 from typing import Dict, Iterable, List
 
+import numpy as np
 from pymatgen.io.vasp import Poscar, Potcar
 
 from ..models import _normalize_mlp_name
@@ -1005,6 +1006,59 @@ def _scan_poscar_species_counts(lines):
     return symbols, counts, index
 
 
+def _read_poscar_velocities(path: str, atom_count: int) -> np.ndarray | None:
+    """Read a complete Cartesian velocity block in Å/fs for MD restarts."""
+
+    _require_regular_input_file(path, "POSCAR")
+    with open(path, encoding="utf-8") as handle:
+        lines = [line.partition("#")[0].strip() for line in handle]
+    _, _, index = _scan_poscar_species_counts(lines)
+    if index >= len(lines):
+        return None
+    if lines[index].lower().startswith("s"):
+        index += 1
+    index += 1 + atom_count  # Coordinate mode and positions.
+    if index < len(lines) and lines[index].lower().startswith("lattice velocities"):
+        index += 8  # Heading, initialization flag and six lattice rows.
+    if not any(lines[index:]):
+        return None
+
+    def ignore(reason: str) -> None:
+        print(f"Ignoring POSCAR velocity block ({reason}). Initializing velocities from TEBEG.")
+
+    # A blank line selects Cartesian units in VASP. ASE's CONTCAR uses an
+    # explicit Cartesian header, which pymatgen's velocity parser can miss.
+    blank_separator = not lines[index]
+    while index < len(lines) and not lines[index]:
+        index += 1
+    mode = lines[index].lower()
+    if mode.startswith("d"):
+        return ignore("Direct coordinates are unsupported")
+    if mode.startswith(("c", "k")):
+        index += 1
+        while index < len(lines) and not lines[index]:
+            index += 1
+    elif not blank_separator:
+        return ignore("expected a Cartesian heading or a blank separator")
+
+    end = index + atom_count
+    rows = lines[index:end]
+    if len(rows) != atom_count or not all(rows) or (end < len(lines) and lines[end]):
+        return ignore(f"expected {atom_count} velocity rows")
+    fields = [row.split(maxsplit=3)[:3] for row in rows]
+    if any(len(row) != 3 for row in fields):
+        return ignore("expected three velocity components per atom")
+    try:
+        velocities = np.asarray(fields, dtype=float)
+    except ValueError:
+        return ignore("velocity components must be numeric")
+    if not np.isfinite(velocities).all():
+        return ignore("velocity components must be finite")
+    if not velocities.any():
+        return ignore("all velocity components are zero")
+    return velocities
+
+
 def _reject_mismatched_species_counts(poscar_path: str) -> None:
     """Reject a species line whose length disagrees with the counts line.
 
@@ -1180,7 +1234,9 @@ def read_structure(poscar_path: str, potcar_path: str | None = None):
     # POTCAR), VASP-4 without POTCAR (reject). The kwarg also removes the
     # parser's sibling-open side effect entirely, avoiding a FIFO hazard.
     try:
-        poscar = Poscar.from_file(poscar_path, check_for_potcar=False)
+        # MD reads Cartesian velocities separately. Geometry parsing must
+        # also work for an incomplete velocity block or predictor state.
+        poscar = Poscar.from_file(poscar_path, check_for_potcar=False, read_velocities=False)
     except TypeError:
         # A stub/legacy Poscar without the kwarg (it then has no sibling
         # glob either, so the behavior is already the wanted one).

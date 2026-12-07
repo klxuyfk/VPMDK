@@ -61,9 +61,9 @@ MLP forces.
 
 The force-constants path calls `run_force_constants(...)` in
 `vpmdk_core/runtime/single.py`. It initializes the normal VASP compatibility
-recorder, records one static energy/force step, computes force constants from
-finite differences, stores them on the recorder, and writes the usual
-compatibility files.
+recorder, records one static energy/force step, and computes force constants from
+finite differences. It stores the symmetric, mass-normalized Hessian on the
+recorder and uses it to write `vasprun.xml` and the `OUTCAR` vibrational modes.
 
 ## Symmetry Reconstruction
 
@@ -202,17 +202,12 @@ force_constants[i, j, alpha, beta] = Phi[i, alpha, j, beta]
 With ASE-compatible backends this has the usual unit implied by forces in
 `eV/Angstrom`: `eV/Angstrom^2`.
 
-The implementation currently does not symmetrize the matrix and does not impose
-the acoustic sum rule. Those operations are left to downstream tools such as
-phonopy so VPMDK does not hide backend force inconsistencies.
+VPMDK symmetrizes the mass-normalized Hessian for output. The acoustic sum rule
+can be applied downstream with tools such as phonopy.
 
-The implementation also does not apply selective-dynamics filtering to the
-finite-difference Hessian. VASP supports selective dynamics only for
-`IBRION=5`, with Cartesian semantics for the Hessian components. That remains a
-future compatibility item. Until that filtering exists, VPMDK displaces all
-Cartesian components and reads raw backend forces with ASE constraint projection
-disabled, so selective-dynamics flags cannot silently zero rows of the numerical
-Hessian.
+VPMDK displaces all Cartesian components and reads raw backend forces with ASE
+constraint projection disabled. Selective dynamics restricts the modes written
+to `OUTCAR`. The `vasprun.xml` Hessian retains all Cartesian components.
 
 ## VASP XML Convention
 
@@ -227,10 +222,12 @@ mass-normalized Hessian:
 </dynmat>
 ```
 
-For atom masses `m_i` and `m_j`, the serialized Hessian block is:
+For atom masses `m_i` and `m_j`, VPMDK forms the mass-normalized Hessian and
+serializes its symmetric part:
 
 ```text
 H[i, alpha, j, beta] = - Phi[i, alpha, j, beta] / sqrt(m_i * m_j)
+H_written = (H + H^T) / 2
 ```
 
 The negative sign is intentional. phonopy's VASP reader reconstructs force

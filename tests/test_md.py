@@ -35,6 +35,135 @@ def test_thermalize_momenta_falls_back_for_ase_before_329(load_atoms, monkeypatc
     assert calls[0][1] == 321.0
 
 
+@pytest.mark.parametrize("api", ["current", "legacy"])
+@pytest.mark.parametrize("constraint", ["none", "fixed-atom", "fixed-axis", "one-atom"])
+def test_thermalize_removes_net_momentum(monkeypatch, api, constraint):
+    from ase import Atoms
+    from ase.constraints import FixAtoms, FixCartesian
+
+    atoms = Atoms("H" if constraint == "one-atom" else "HHeLi")
+    if constraint == "fixed-atom":
+        atoms.set_constraint(FixAtoms(indices=[0]))
+    if constraint == "fixed-axis":
+        atoms.set_constraint(FixCartesian(0, mask=[True, False, False]))
+    calls = []
+    initial_energies = []
+
+    def sample(atoms_arg, *, temperature_K):
+        calls.append(temperature_K)
+        atoms_arg.set_velocities(np.array([[1., 2., 3.], [-2., 3., -1.], [3., 1., 2.]])[:len(atoms)])
+        initial_energies.append(atoms_arg.get_kinetic_energy())
+
+    velocitydistribution = vpmdk.velocitydistribution
+    monkeypatch.setattr(velocitydistribution, "thermalize_momenta", sample if api == "current" else None, raising=False)
+    monkeypatch.setattr(velocitydistribution, "MaxwellBoltzmannDistribution", sample)
+    vpmdk._thermalize_momenta(atoms, 300.0)
+
+    assert calls == [300.0]
+    assert atoms.get_kinetic_energy() == pytest.approx(initial_energies[0])
+    if constraint != "one-atom":
+        np.testing.assert_allclose(atoms.get_momenta().sum(axis=0), 0.0, atol=1e-12)
+    if constraint == "fixed-atom":
+        np.testing.assert_array_equal(atoms.get_momenta()[0], 0.0)
+    if constraint == "fixed-axis":
+        assert atoms.get_momenta()[0, 0] == 0
+
+
+@pytest.mark.parametrize("fixed_atom", [False, True])
+def test_thermalize_handles_pure_translation_without_dividing_by_zero(monkeypatch, fixed_atom):
+    from ase import Atoms
+    from ase.constraints import FixAtoms
+
+    atoms = Atoms("HHeLi" if fixed_atom else "HHe")
+    if fixed_atom:
+        atoms.set_constraint(FixAtoms(indices=[0]))
+
+    def sample(atoms_arg, *, temperature_K):
+        atoms_arg.set_velocities(np.tile([1., 0., 0.], (len(atoms_arg), 1)))
+
+    monkeypatch.setattr(vpmdk.velocitydistribution, "thermalize_momenta", sample, raising=False)
+    vpmdk._thermalize_momenta(atoms, 300.0)
+    np.testing.assert_allclose(atoms.get_momenta(), 0.0, atol=1e-12)
+
+
+@pytest.mark.parametrize(("block", "reason"), [
+    ("vasp", None), ("ase", None), ("trailing-fields", None), ("absent", None),
+    ("zero", "all velocity components are zero"),
+    ("direct", "Direct coordinates are unsupported"), ("partial", "expected 2 velocity rows"),
+    ("short-row", "expected three velocity components per atom"),
+    ("nonnumeric", "velocity components must be numeric"), ("nonfinite", "velocity components must be finite"),
+])
+def test_md_uses_complete_cartesian_poscar_velocities(tmp_path, prepare_inputs, monkeypatch, capsys, block, reason):
+    from ase.units import fs
+
+    prepare_inputs(tmp_path, incar_overrides={"IBRION": "0", "NSW": "1", "MDALGO": "0"})
+    path = tmp_path / "POSCAR"
+    velocities = np.array([[0.01, 0.02, 0.03], [0.03, 0.02, 0.01]])
+    if block == "zero":
+        velocities[:] = 0
+    header = {"ase": "Cartesian\n", "direct": "\nDirect\n"}.get(block, "\n")
+    rows = velocities[:1] if block == "partial" else velocities
+    velocity_lines = [" ".join(map(str, row)) for row in rows]
+    if block == "nonnumeric":
+        velocity_lines[0] = "0 invalid 0"
+    elif block == "nonfinite":
+        velocity_lines[0] = "0 nan 0"
+    elif block == "short-row":
+        velocity_lines[0] = "0 0"
+    elif block == "trailing-fields":
+        velocity_lines[0] += " 4"
+        velocity_lines[1] += " ! atom 2"
+    if block != "absent":
+        path.write_text(path.read_text().rstrip() + "\n" + header + "\n".join(velocity_lines) + "\n")
+    if block == "vasp":
+        with path.open("a") as handle:
+            handle.write("\n1\n1.0\n0\n")  # Predictor state is not needed by ASE MD.
+    seen = []
+
+    def select(atoms, *_args):
+        seen.append(atoms.get_velocities() * fs)
+        return SimpleNamespace(run=lambda *_: None), lambda t: None
+
+    def sample(atoms, _temperature):
+        assert reason is not None or block == "absent"
+        atoms.set_velocities(np.full((len(atoms), 3), 0.1) / fs)
+
+    monkeypatch.setattr(vpmdk, "_select_md_dynamics", select)
+    monkeypatch.setattr(vpmdk, "_thermalize_momenta", sample)
+    vpmdk.run_workdir(str(tmp_path), calculator=DummyCalculator())
+
+    output = capsys.readouterr().out
+    if block in {"vasp", "ase", "trailing-fields"}:
+        np.testing.assert_allclose(seen[0], velocities)
+        assert "Using initial velocities from POSCAR." in output
+    else:
+        np.testing.assert_allclose(seen[0], 0.1)
+        assert "Using initial velocities from POSCAR." not in output
+    notices = [line for line in output.splitlines() if "Ignoring POSCAR velocity block" in line]
+    assert notices == ([] if reason is None else [
+        f"Ignoring POSCAR velocity block ({reason}). Initializing velocities from TEBEG."
+    ])
+
+
+@pytest.mark.parametrize(("mdalgo", "temperature"), [(0, 300), (2, 300), (5, 300), (0, 0)])
+def test_md_initializes_temperature_after_zero_velocity_block(tmp_path, prepare_inputs, mdalgo, temperature):
+    if mdalgo == 2 and vpmdk.NoseHooverChainNVT is None:
+        pytest.skip("ASE Nose-Hoover chain unavailable")
+    if mdalgo == 5 and vpmdk.Bussi is None:
+        pytest.skip("ASE Bussi thermostat unavailable")
+    prepare_inputs(tmp_path, incar_overrides={
+        "IBRION": "0", "NSW": "1", "MDALGO": str(mdalgo), "TEBEG": str(temperature),
+    })
+    path = tmp_path / "POSCAR"
+    path.write_text(path.read_text().rstrip() + "\n\n0 0 0\n0 0 0\n")
+    vpmdk.run_workdir(str(tmp_path), calculator=DummyCalculator())
+
+    oszicar = (tmp_path / "OSZICAR").read_text()
+    kinetic_energy = re.search(r"\bEK=\s*(\S+)", oszicar)
+    assert kinetic_energy is not None
+    assert (float(kinetic_energy[1]) > 0.0) == (temperature > 0)
+
+
 def test_run_md_executes_multiple_steps(tmp_path, load_atoms):
     atoms = load_atoms()
 
@@ -159,6 +288,64 @@ def test_md_wrap_preserves_equivalent_periodic_calculator_results(
     scaled = atoms.get_scaled_positions(wrap=False)
     assert np.all(scaled[:, atoms.get_pbc()] >= 0.0)
     assert np.all(scaled[:, atoms.get_pbc()] < 1.0)
+
+
+@pytest.mark.parametrize("thermostat", ["nve", "nose-hoover"])
+def test_named_backend_md_reuses_results_across_periodic_wrap(monkeypatch, thermostat):
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from vpmdk_core import execution
+    from vpmdk_core.observers import RunObserver
+
+    class PeriodicCalculator(Calculator):
+        implemented_properties = ["energy", "forces", "stress"]
+
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            super().calculate(atoms, properties, system_changes)
+            self.calls += 1
+            phase = atoms.positions * (2 * np.pi / 4)
+            self.results = {
+                "energy": float(np.cos(phase).sum()),
+                "forces": (2 * np.pi / 4) * np.sin(phase),
+                "stress": np.diag(np.cos(phase).sum(axis=0)),
+            }
+
+    class Trajectory(RunObserver):
+        def __init__(self):
+            self.frames = []
+
+        def on_step(self, atoms, step, context):
+            self.frames.append(atoms.get_scaled_positions(wrap=True))
+
+    def initialize(atoms, _temperature):
+        atoms.set_velocities([[-0.2, 0.0, 0.0], [0.2, 0.0, 0.0]])
+
+    monkeypatch.setattr(vpmdk, "_thermalize_momenta", initialize)
+    monkeypatch.setattr(vpmdk, "_build_mace_calculator", lambda tags: PeriodicCalculator())
+    initial = Atoms("Al2", positions=[[0.005, 0, 0], [2, 2, 2]], cell=[4.] * 3, pbc=True)
+    backend = vpmdk.BackendConfig(mlp="MACE", device="cpu")
+    config = vpmdk.MDConfig(steps=4, temperature=300.0, thermostat=thermostat)
+    wrapped_frames = Trajectory()
+    wrapped = vpmdk.md(initial.copy(), backend, config=config, observer=wrapped_frames)
+
+    monkeypatch.setattr(
+        execution, "_wrap_atoms_preserving_calculator_cache", lambda atoms, **kwargs: None
+    )
+    unwrapped_frames = Trajectory()
+    unwrapped = vpmdk.md(initial.copy(), backend, config=config, observer=unwrapped_frames)
+
+    assert unwrapped.atoms.positions[0, 0] < 0 < wrapped.atoms.positions[0, 0]
+    assert wrapped.calculator.calls == unwrapped.calculator.calls == config.steps + 1
+    np.testing.assert_allclose(wrapped_frames.frames, unwrapped_frames.frames, atol=1e-12)
+    assert [step.potential_energy for step in wrapped.steps] == pytest.approx(
+        [step.potential_energy for step in unwrapped.steps], abs=1e-12,
+    )
+    np.testing.assert_allclose(wrapped.forces, unwrapped.forces, atol=1e-12)
+    np.testing.assert_allclose(wrapped.stress, unwrapped.stress, atol=1e-12)
 
 
 def test_md_wrap_recalculates_absolute_coordinate_calculator(

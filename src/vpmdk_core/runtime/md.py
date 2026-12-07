@@ -5,6 +5,8 @@ from __future__ import annotations
 import sys
 from typing import Dict
 
+import numpy as np
+
 from ..compat.vasp import VaspCompatConfig, VaspMDConfig
 from ..models import MDConfig
 from ..observers import PrintProgressObserver, VaspCompatObserver
@@ -22,10 +24,42 @@ def _thermalize_momenta(atoms, temperature: float) -> None:
     thermalize = getattr(velocitydistribution, "thermalize_momenta", None)
     if callable(thermalize):
         thermalize(atoms, temperature_K=temperature)
+    else:
+        velocitydistribution.MaxwellBoltzmannDistribution(atoms, temperature_K=temperature)
+
+    if len(atoms) <= 1:
         return
-    velocitydistribution.MaxwellBoltzmannDistribution(
-        atoms, temperature_K=temperature
-    )
+    momenta = atoms.get_momenta()
+    total = momenta.sum(axis=0)
+    tolerance = np.finfo(float).eps * np.abs(momenta).sum()
+    if np.linalg.norm(total) <= tolerance:
+        return
+    masses = atoms.get_masses()[:, None]
+    if not atoms.constraints:
+        # ASE's rescaling would divide by zero for a pure translation.
+        centered = momenta - (total / masses.sum()) * masses
+        has_internal_motion = np.linalg.norm(centered) > tolerance
+        velocitydistribution.Stationary(atoms, preserve_temperature=has_internal_motion)
+        return
+
+    # Subtract only translations allowed by the constraints. Applying the
+    # unconstrained center-of-mass correction would give fixed atoms a share
+    # of the correction that ASE immediately discards.
+    constrained = atoms.copy()
+    translations = []
+    for axis in np.eye(3):
+        constrained.set_momenta(masses * axis)
+        translations.append(constrained.get_momenta())
+    shifts = np.stack(translations)
+    velocity, _, rank, _ = np.linalg.lstsq(shifts.sum(axis=1).T, total, rcond=None)
+    # A single mobile atom (or an equivalent constraint) has no internal
+    # thermal motion to preserve if every remaining degree is removed.
+    if atoms.get_number_of_degrees_of_freedom() > rank:
+        initial_energy = atoms.get_kinetic_energy()
+        atoms.set_momenta(momenta - np.einsum("i,ijk->jk", velocity, shifts))
+        remaining_energy = atoms.get_kinetic_energy()
+        if remaining_energy > initial_energy * np.finfo(float).eps**2:
+            atoms.set_momenta(atoms.get_momenta() * np.sqrt(initial_energy / remaining_energy))
 
 
 def _rescale_velocities(atoms, target_temperature: float) -> None:
@@ -604,9 +638,13 @@ def run_md(
     lammps_traj_interval: int = 1,
     lammps_traj_path: str = "lammps.lammpstrj",
     pstress: float | None = None,
+    initial_velocities: np.ndarray | None = None,
 ):
+    root = _root()
     _warn_md_is_fixed_cell(isif=isif, pstress=pstress)
-    result = _root().md(
+    if initial_velocities is not None:
+        atoms.set_velocities(initial_velocities / root.units.fs)
+    result = root.md(
         atoms,
         calculator=calculator,
         config=MDConfig(
@@ -617,7 +655,9 @@ def run_md(
             temperature_end=teend,
             thermostat_kwargs=dict(thermostat_params or {}),
             smass=smass,
-            compat=VaspMDConfig(isif=isif, mdalgo=mdalgo),
+            compat=VaspMDConfig(
+                isif=isif, mdalgo=mdalgo, use_initial_velocities=initial_velocities is not None,
+            ),
         ),
         observer=[VaspCompatObserver(), PrintProgressObserver()],
         compatibility=VaspCompatConfig(

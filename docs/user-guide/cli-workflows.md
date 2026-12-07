@@ -114,6 +114,17 @@ differences of MLP forces and mass-normalized in the format expected by
 phonopy's VASP interface, so `phonopy --fc vasprun.xml` can create
 `FORCE_CONSTANTS`.
 
+These modes also write frequencies and eigenvectors to `OUTCAR` from the
+same symmetric, mass-normalized Hessian, restricted to the free Cartesian components. The
+displacement table includes every atom and shows zero displacement for fixed
+components. Fixing every atom leaves zero vibrational modes. Constraints that
+are not expressed as Cartesian component masks, such as `FixedLine` or
+`FixedPlane` attached through the Python API, leave those components free in
+`OUTCAR`. For phonopy, the Hessian in `vasprun.xml` retains all `3N` Cartesian
+components even when selective dynamics is present. Readers that require a
+reduced Hessian for fixed atoms, such as ASE's `Vasp.get_vibrations()`, cannot
+read it in that case.
+
 For `IBRION=5` and `IBRION=6`, `POTIM` in `INCAR` controls the displacement in
 Angstrom. `NFREE=1`, `NFREE=2`, and `NFREE=4` are supported; omitted `NFREE`
 uses `2`. For `IBRION=7` and `IBRION=8`, `FORCE_CONSTANTS_DISPLACEMENT` in
@@ -203,9 +214,20 @@ Additional behavior:
   temperature and can make the chain integrator diverge
 - `NHC_PERIOD` sets the Nose-Hoover chain damping time in MD steps, so VPMDK
   passes `NHC_PERIOD * POTIM` as the ASE damping time
-- velocities are always initialised from a Maxwell-Boltzmann distribution at
-  `TEBEG`; a `POSCAR`/`CONTCAR` velocity block is not read, so an MD run cannot
-  be continued from the recorded velocities
+- a complete Cartesian velocity block in `POSCAR` supplies the initial velocities
+  in Å/fs if at least one component is nonzero. To restart from a VPMDK
+  `CONTCAR`, copy it to `POSCAR`.
+  VPMDK keeps the supplied center-of-mass motion and ignores predictor-corrector
+  data, so the integrator and thermostat start a new run
+- runs outside molecular dynamics ignore POSCAR velocity blocks and omit them
+  from `CONTCAR`
+- VPMDK uses `TEBEG` to initialize velocities when the block is missing, incomplete,
+  or invalid, or uses a `Direct` heading. Unlike VASP, VPMDK also uses `TEBEG`
+  when all velocity components are zero so the ASE thermostat can start.
+  VPMDK reports why it skipped a supplied block. For generated velocities it
+  removes center-of-mass drift where internal thermal motion remains and
+  preserves the sampled kinetic temperature if the remaining kinetic energy is
+  nonzero
 - `NHC_NCHAINS=0` is VASP's NVE switch-off mode; use `MDALGO=0` in VPMDK
   instead
 - `XDATCAR` is written for advanced MD steps
@@ -271,6 +293,8 @@ Mode-specific outputs:
 - `energy.csv`: relaxation when requested
 - `CHGCAR`: final structure only, when requested
 - `AECCAR0`: frozen-core density on the final `CHGCAR` grid when `WRITE_AECCAR0=1`
+
+VPMDK does not write `PCDAT`.
 
 ## Charge Density After the Run
 

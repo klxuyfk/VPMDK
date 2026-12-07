@@ -49,6 +49,7 @@ nav:
       - Quick start: getting-started/quickstart.md
   - User guide:
       - CLI workflows: user-guide/cli-workflows.md
+      - FAQ: user-guide/faq.md
       - Python API: user-guide/python-api.md
       - Server mode: user-guide/server-mode.md
       - Charge density: user-guide/charge-density.md
