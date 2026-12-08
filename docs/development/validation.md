@@ -11,6 +11,10 @@ This page records backend validation that has been run against real upstream
 calculators.  It complements the regression tests under `tests/` and the
 optional integration tests under `tests/integration/`.
 
+Run the integration commands from the repository root in an environment with
+VPMDK installed. To run against the checkout directly, prefix the command with
+`PYTHONPATH=src`.
+
 Numerical records and reproducible override pins are collected under
 [`validation-data/`](validation-data/README.md) for the dated runs below.
 
