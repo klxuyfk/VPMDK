@@ -9,7 +9,11 @@ authors:
     affiliation: "Corteo Co., Ltd., Japan"
 version: "0.6.1"
 date-released: "2026-12-08"
-doi: 10.5281/zenodo.20236617
+doi: 10.5281/zenodo.24958738
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.20236617
+    description: "Zenodo archive for all versions"
 license: BSD-3-Clause
 repository-code: "https://github.com/klxuyfk/VPMDK"
 repository-artifact: "https://pypi.org/project/vpmdk/"
