@@ -1,31 +1,37 @@
 # CHGCAR With Charge-Density Backends
 
-This directory demonstrates the new optional `CHGCAR` flow in both CLI and API usage.
+This directory demonstrates optional `CHGCAR` output from the CLI and Python API.
 
 It uses the final atomic structure from the run and predicts a charge-density grid.
-The bundled input uses `CHARGE_MLP=DEEPCDP` with explicit SOAP metadata for Si so the reference output can be regenerated from an external checkpoint. The same `WRITE_CHGCAR` flow also supports `CHARGE_MLP=CHARGE3NET` and `CHARGE_MLP=DEEPDFT`.
+The bundled input uses `CHARGE_MLP=DEEPCDP` and the upstream `bulk-si-4.pt` checkpoint.
+Its SOAP settings include `sigma=1.0` and polynomial weighting with `r0=3`,
+`c=4`, and `m=2`. The checkpoint produces `e/bohr3`, which VPMDK converts
+to electrons per cubic ångström. Match these settings to the training
+configuration when using another checkpoint. The CLI also supports
+`CHARGE_MLP=CHARGE3NET` and `CHARGE_MLP=DEEPDFT`.
 
 ## Files
 
-- `POSCAR`: small Si test structure
+- `POSCAR`: conventional eight-atom diamond Si cell
 - `INCAR`: requests a single-point style run and defines a small explicit fine FFT grid for a quick example run
 - `BCAR`: enables `WRITE_CHGCAR` and selects the charge-density backend
-- `run.sh`: CLI example using `vpmdk`
+- `run.sh`: CLI and API example
 - `predict_api.py`: Python API example using `vpmdk.predict_charge_density(...)`
 - `reference/`: generated CLI and API reference outputs
 
 ## Required Environment
 
-The selected charge-density backend needs its model checkpoint. For the bundled DeepCDP settings, provide the checkpoint through either:
+Install PyTorch and DScribe in the charge-density environment. Set the path to
+the upstream DeepCDP checkpoint using either environment variable below.
 
 ```bash
-export VPMDK_DEEPCDP_MODEL=/path/to/deepcdp-model.pt
+export VPMDK_DEEPCDP_MODEL=/path/to/bulk-si-4.pt
 ```
 
 or:
 
 ```bash
-export VPMDK_CHARGE_MODEL=/path/to/deepcdp-model.pt
+export VPMDK_CHARGE_MODEL=/path/to/bulk-si-4.pt
 ```
 
 For ChargE3Net, switch `CHARGE_MLP` and set the corresponding source, Python, and model values, for example:
@@ -40,13 +46,14 @@ To run a charge-density backend on GPU, set `CHARGE_DEVICE=cuda` in `BCAR` and u
 
 ## Run
 
-CLI:
+Run the CLI and API to regenerate both reference grids.
 
 ```bash
 ./examples/chgcar_charge3net/run.sh
 ```
 
-API:
+Run only the API to write `api_CHGCAR` in the example directory by default.
+Use `--output` to choose another path.
 
 ```bash
 python ./examples/chgcar_charge3net/predict_api.py
@@ -54,8 +61,7 @@ python ./examples/chgcar_charge3net/predict_api.py
 
 ## Notes
 
-- The CLI example updates `examples/chgcar_charge3net/reference/`.
-- The API example writes `api_CHGCAR` in this directory; the reference copy is stored as `reference/api_CHGCAR`.
+- Both reference grids integrate to approximately 32 valence electrons for eight Si atoms.
 - This example pins `NGXF/NGYF/NGZF=24` so it finishes quickly. In real calculations you can omit them and let VPMDK derive the fine grid from `PREC`, `ENCUT`, and optional `NGX/NGY/NGZ`.
 - The generated `CHGCAR` is VASP-like for the volumetric density block, but does not include PAW augmentation occupancies reconstructed from DFT.
 - For DeepDFT, point `CHARGE_MODEL` at a directory with `arguments.json` and `best_model.pth`, and set `CHARGE_SOURCE_DIR` to a DeepDFT checkout if needed.

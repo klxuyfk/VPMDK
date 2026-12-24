@@ -1,2 +1,7 @@
-   1 F= -.61967025E+01 E0= -.61967025E+01  d E =+.00000000E+00
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+CHGNet v0.3.0 initialized with 412,525 parameters
+CHGNet will run on cpu
+   1 F= -.42510025E+02 E0= -.42510025E+02  d E =+.00000000E+00
+DeepCDP SOAP: species=['Si'], rcut=10.0, nmax=5, lmax=5, sigma=1.0, periodic=True, weighting={'function': 'poly', 'r0': 3.0, 'c': 4.0, 'm': 2.0}. Model density unit: e/bohr3.
+CHGCAR: integrated electron count = 32.33575712
 Calculation completed.

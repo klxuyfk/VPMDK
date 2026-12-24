@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
+EXAMPLE_DIR=$PWD
 REPO_ROOT=$(cd ../.. && pwd)
 
 export MPLCONFIGDIR="${MPLCONFIGDIR:-/tmp/matplotlib-vpmdk}"
@@ -19,10 +20,12 @@ done
 
 (
   cd "${WORK_DIR}"
-  PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}" python -m vpmdk > run.log 2>&1
+  export PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}"
+  python -m vpmdk > run.log 2>&1
+  python "${EXAMPLE_DIR}/predict_api.py" --output "${WORK_DIR}/api_CHGCAR" > predict_api.log 2>&1
 )
 
-for file in CONTCAR OUTCAR OSZICAR vasprun.xml CHGCAR run.log; do
+for file in CONTCAR OUTCAR OSZICAR vasprun.xml CHGCAR api_CHGCAR run.log predict_api.log; do
   if [[ -f "${WORK_DIR}/${file}" ]]; then
     cp "${WORK_DIR}/${file}" "${STAGE_DIR}/${file}"
   fi
