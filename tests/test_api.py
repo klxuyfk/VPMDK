@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from ase.calculators.calculator import all_changes
+from ase.calculators.calculator import Calculator, all_changes
 
 import vpmdk
 import vpmdk.compat.vasp as vasp_compat
@@ -589,3 +589,169 @@ def test_public_md_vasp_compat_respects_write_xdatcar(
     assert (tmp_path / "OSZICAR").exists()
     assert (tmp_path / "vasprun.xml").exists()
     assert (tmp_path / "CONTCAR").exists()
+
+
+class _HarmonicCalculator(Calculator):
+    implemented_properties = ["energy", "forces", "stress"]
+
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+        super().calculate(atoms, properties, system_changes)
+        self.calls += 1
+        positions = self.atoms.get_positions()
+        self.results = {
+            "energy": float(0.5 * np.sum(positions**2)),
+            "forces": -positions,
+            "stress": np.zeros(6),
+        }
+
+
+@pytest.mark.parametrize("mode", ["single_point", "relax", "md"])
+def test_execution_result_atoms_are_a_cached_snapshot(load_atoms, mode):
+    atoms = load_atoms()
+    calculator = _HarmonicCalculator()
+    kwargs = {
+        "single_point": {}, "relax": {"steps": 1},
+        "md": {"steps": 1, "temperature": 0},
+    }[mode]
+
+    result = getattr(vpmdk, mode)(atoms, calculator=calculator, **kwargs)
+    snapshot = result.atoms
+    assert snapshot is not atoms
+    assert snapshot.calc is calculator
+    assert snapshot.positions == pytest.approx(atoms.positions)
+    calls = calculator.calls
+    assert snapshot.get_potential_energy() == pytest.approx(result.potential_energy)
+    assert snapshot.get_forces() == pytest.approx(result.forces)
+    assert calculator.calls == calls
+
+    atoms.positions += 0.1
+    assert atoms.get_potential_energy() != pytest.approx(result.potential_energy)
+    assert snapshot.get_potential_energy() == pytest.approx(result.potential_energy)
+    assert snapshot.get_forces() == pytest.approx(result.forces)
+    assert calculator.calls == calls + 2
+
+
+def test_md_default_continues_initial_velocities_between_calls(load_atoms, capsys):
+    atoms = load_atoms()
+    atoms.set_velocities(np.full((len(atoms), 3), 0.01))
+    split_atoms = atoms.copy()
+    continuous = vpmdk.md(atoms, calculator=_HarmonicCalculator(), steps=20, temperature=0)
+    calculator = _HarmonicCalculator()
+    for _ in range(5):
+        split = vpmdk.md(split_atoms, calculator=calculator, steps=4, temperature=0)
+    assert split.atoms.positions == pytest.approx(continuous.atoms.positions)
+    assert split.atoms.get_velocities() == pytest.approx(continuous.atoms.get_velocities())
+    assert split.steps[-1].total_energy == pytest.approx(continuous.steps[-1].total_energy)
+    assert capsys.readouterr().out.count("Using supplied initial velocities") == 6
+
+
+@pytest.mark.parametrize(("initialize", "initial", "temperature", "moves"), [
+    (None, 0.0, 300, True), (None, 0.01, 0, True), (True, 0.01, 0, False),
+    (False, 0.0, 300, False),
+])
+def test_md_velocity_initialization_override(load_atoms, monkeypatch, initialize, initial, temperature, moves):
+    def set_test_velocities(atoms, _):
+        atoms.set_velocities(np.full((len(atoms), 3), 0.02))
+
+    monkeypatch.setattr(vpmdk, "_thermalize_momenta", set_test_velocities)
+    atoms = load_atoms()
+    atoms.set_velocities(np.full((len(atoms), 3), initial))
+    before = atoms.get_positions()
+    vpmdk.md(
+        atoms, calculator=DummyCalculator(), steps=1, temperature=temperature,
+        initialize_velocities=initialize,
+    )
+    assert (not np.allclose(atoms.positions, before)) is moves
+
+
+def test_csvr_at_rest_without_velocity_initialization_is_an_input_error(load_atoms):
+    atoms = load_atoms()
+    atoms.set_velocities(np.zeros((len(atoms), 3)))
+    with pytest.raises(vpmdk.WorkdirInputError, match="CSVR.*nonzero initial kinetic energy"):
+        vpmdk.md(
+            atoms, calculator=DummyCalculator(), steps=1, temperature=300,
+            thermostat="csvr", initialize_velocities=False,
+        )
+
+
+@pytest.mark.parametrize("thermostat", ["nve", "langevin"])
+@pytest.mark.parametrize("supplied", [False, True])
+@pytest.mark.parametrize("can_move", [False, True])
+def test_md_continues_with_fix_symmetry(thermostat, supplied, can_move, monkeypatch, capsys):
+    from ase.build import bulk
+    from ase.calculators.emt import EMT
+    from ase.constraints import FixSymmetry
+
+    pytest.importorskip("spglib")
+    atoms = bulk("Cu", cubic=can_move)
+    if can_move:
+        atoms = atoms.repeat(2)
+        atoms.positions[0, 0] += 0.1
+    velocities = np.random.default_rng(37).normal(0.02, 0.015, (len(atoms), 3))
+    if supplied:
+        atoms.set_velocities(velocities)
+    atoms.set_constraint(FixSymmetry(atoms))
+    start = atoms.get_positions()
+    samples = []
+
+    def sample(atoms_arg, *, temperature_K):
+        atoms_arg.set_velocities(velocities)
+        samples.append(atoms_arg.get_momenta().sum(axis=0))
+
+    monkeypatch.setattr(vpmdk.velocitydistribution, "thermalize_momenta", sample, raising=False)
+    calculator = EMT()
+    for _ in range(2):
+        result = vpmdk.md(atoms, calculator=calculator, steps=2, timestep=0.5, thermostat=thermostat)
+        assert [step.temperature for step in result.steps] == [0.0, 0.0]
+
+    output = capsys.readouterr().out
+    assert "supplied initial velocities (temperature" not in output
+    if supplied or can_move:
+        assert "Using supplied initial velocities." in output
+    if can_move:
+        assert not np.allclose(atoms.positions, start)
+        if not supplied:
+            momentum, = samples
+            assert np.linalg.norm(momentum) > 1e-6
+    else:
+        np.testing.assert_allclose(atoms.positions, start, atol=1e-12)
+
+
+def test_md_accepts_mirror_force_with_supplied_velocities(capsys):
+    from ase import Atoms
+    from ase.constraints import MirrorForce
+
+    atoms = Atoms("Cu2", positions=[[0, 0, 0], [2, 0, 0]])
+    atoms.set_velocities([[0.0, 0.01, 0.0], [0.0, 0.01, 0.0]])
+    atoms.set_constraint(MirrorForce(0, 1))
+    result = vpmdk.md(atoms, calculator=DummyCalculator(), steps=1)
+    assert result.steps[0].temperature == 0.0
+    assert capsys.readouterr().out.strip() == "Using supplied initial velocities."
+
+
+def test_md_omits_the_supplied_velocity_temperature_when_all_atoms_are_fixed(load_atoms, capsys):
+    from ase.constraints import FixAtoms
+
+    atoms = load_atoms()
+    atoms.set_velocities(np.full((len(atoms), 3), 0.01))
+    atoms.set_constraint(FixAtoms(indices=range(len(atoms))))
+    result = vpmdk.md(atoms, calculator=DummyCalculator(), steps=1)
+    assert result.steps[0].temperature == 0.0
+    assert capsys.readouterr().out.strip() == "Using supplied initial velocities."
+
+
+def test_md_does_not_mask_other_degree_of_freedom_errors(load_atoms):
+    from ase.constraints import FixAtoms
+
+    class BrokenConstraint(FixAtoms):
+        def get_removed_dof(self, atoms):
+            raise ValueError("invalid constraint")
+
+    atoms = load_atoms()
+    atoms.set_constraint(BrokenConstraint(indices=[0]))
+    with pytest.raises(ValueError, match="invalid constraint"):
+        vpmdk.md(atoms, calculator=DummyCalculator(), steps=1, temperature=0)

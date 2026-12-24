@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
-from contextlib import contextmanager
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
+from types import FunctionType, SimpleNamespace
 from typing import Any, Dict
 
 
@@ -94,6 +99,7 @@ def _ensure_eqnorm_named_model_checkpoint(model_name: str) -> tuple[Dict[str, An
     cache_dir = root.os.path.expanduser("~/.cache/eqnorm")
     root.os.makedirs(cache_dir, exist_ok=True)
     checkpoint_path = root.os.path.join(cache_dir, spec["checkpoint_filename"])
+    _warn_about_legacy_eqnorm_cache(checkpoint_path)
     if not root.os.path.exists(checkpoint_path) or root.os.path.getsize(checkpoint_path) == 0:
         print(f"Eqnorm checkpoint not found, downloading to {checkpoint_path} ...")
         root._download_file_to_path(_resolve_eqnorm_download_url(spec), checkpoint_path)
@@ -139,72 +145,79 @@ def _resolve_eqnorm_variant(
     )
 
 
-def _stage_eqnorm_checkpoint(checkpoint_path: str, variant: str) -> str:
-    """Expose a checkpoint at the cache path expected by the upstream calculator."""
-
-    root = _root()
-    cache_dir = root.os.path.expanduser("~/.cache/eqnorm")
-    root.os.makedirs(cache_dir, exist_ok=True)
-    staged_path = root.os.path.join(cache_dir, f"{variant}.pt")
-    source_path = root.os.path.abspath(checkpoint_path)
-
-    if root.os.path.abspath(staged_path) == source_path:
-        return staged_path
-
-    try:
-        if root.os.path.exists(staged_path) and root.os.path.samefile(staged_path, source_path):
-            return staged_path
-    except FileNotFoundError:
-        pass
-
-    if root.os.path.lexists(staged_path):
-        root.os.remove(staged_path)
-
-    try:
-        root.os.symlink(source_path, staged_path)
-    except Exception:
-        root.shutil.copy2(source_path, staged_path)
-
-    return staged_path
+_EQNORM_CREATION_LOCK = Lock()
+_UNSUPPORTED_LOCAL_CHECKPOINT = (
+    "This Eqnorm calculator's checkpoint lookup cannot be isolated. "
+    "Install an Eqnorm release that supports VPMDK local checkpoints."
+)
 
 
-@contextmanager
-def _temporarily_stage_eqnorm_local_checkpoint(checkpoint_path: str, variant: str):
-    """Temporarily expose a local Eqnorm checkpoint without poisoning the named cache."""
+def _load_eqnorm_local_checkpoint(factory, checkpoint_path: str, variant: str, **kwargs):
+    """Run the upstream constructor with a private cache and private OS bindings."""
 
-    root = _root()
-    cache_dir = root.os.path.expanduser("~/.cache/eqnorm")
-    root.os.makedirs(cache_dir, exist_ok=True)
+    constructor = factory.__init__ if isinstance(factory, type) else factory
+    if (
+        not isinstance(constructor, FunctionType)
+        or constructor.__globals__.get("os") is not os
+        or not {"os", "path", "expanduser"}.issubset(constructor.__code__.co_names)
+        or (isinstance(factory, type) and factory.__new__ is not object.__new__)
+    ):
+        raise RuntimeError(_UNSUPPORTED_LOCAL_CHECKPOINT)
 
-    staged_path = root.os.path.join(cache_dir, f"{variant}.pt")
-    source_path = root.os.path.abspath(checkpoint_path)
-    if root.os.path.abspath(staged_path) == source_path:
-        yield staged_path
-        return
+    cache = "~/.cache/eqnorm"
+    upstream_checkpoint = f"{cache}/{variant}.pt"
+    with TemporaryDirectory(prefix="vpmdk-eqnorm-") as directory:
+        staged = str(Path(directory) / f"{variant}.pt")
+        shutil.copyfile(checkpoint_path, staged)
+        redirected = False
 
-    try:
-        if root.os.path.exists(staged_path) and root.os.path.samefile(staged_path, source_path):
-            yield staged_path
-            return
-    except FileNotFoundError:
-        pass
+        def expanduser(path):
+            nonlocal redirected
+            if path == cache:
+                return directory
+            if path == upstream_checkpoint:
+                redirected = True
+                return staged
+            raise RuntimeError(_UNSUPPORTED_LOCAL_CHECKPOINT)
 
-    backup_path = None
-    if root.os.path.lexists(staged_path):
-        backup_path = root.os.path.join(
-            cache_dir,
-            f".{variant}.vpmdk-backup-{root.time.time_ns()}.pt",
+        def check_directory(path, *, exist_ok=False):
+            if path != directory:
+                raise RuntimeError(_UNSUPPORTED_LOCAL_CHECKPOINT)
+            os.makedirs(path, exist_ok=exist_ok)
+
+        def check_checkpoint(path):
+            if path != staged:
+                raise RuntimeError(_UNSUPPORTED_LOCAL_CHECKPOINT)
+            return os.path.isfile(path)
+
+        # Keep the override in this invocation's globals. In particular, other
+        # modules and threads retain the real os.path and HOME.
+        local_os = SimpleNamespace(
+            path=SimpleNamespace(expanduser=expanduser, exists=check_checkpoint),
+            makedirs=check_directory,
         )
-        root.os.replace(staged_path, backup_path)
+        initialize = FunctionType(
+            constructor.__code__, {**constructor.__globals__, "os": local_os},
+            constructor.__name__, constructor.__defaults__, constructor.__closure__,
+        )
+        initialize.__kwdefaults__ = constructor.__kwdefaults__
+        if isinstance(factory, type):
+            calculator = factory.__new__(factory)
+            initialize(calculator, **kwargs)
+        else:
+            calculator = initialize(**kwargs)
+        if not redirected:
+            raise RuntimeError(_UNSUPPORTED_LOCAL_CHECKPOINT)
+        return calculator
 
-    staged_path = _stage_eqnorm_checkpoint(source_path, variant)
-    try:
-        yield staged_path
-    finally:
-        if root.os.path.lexists(staged_path):
-            root.os.remove(staged_path)
-        if backup_path is not None:
-            root.os.replace(backup_path, staged_path)
+
+def _warn_about_legacy_eqnorm_cache(checkpoint_path: str) -> None:
+    checkpoint = Path(checkpoint_path)
+    if checkpoint.is_symlink() or any(checkpoint.parent.glob("*.vpmdk-backup-*")):
+        print(
+            f"Warning: an older VPMDK release may have left an altered Eqnorm cache at "
+            f"{checkpoint.parent}. Remove the affected cache entries and download the official weights again."
+        )
 
 
 def _ensure_eqnorm_torch_safe_globals() -> None:
@@ -237,24 +250,22 @@ def _build_eqnorm_calculator(bcar_tags: Dict[str, str]):
 
     root._ensure_eqnorm_torch_safe_globals()
 
-    if model_reference.kind is root.ModelReferenceKind.LOCAL_PATH:
-        variant = _resolve_eqnorm_variant(model_value, bcar_tags)
-        with root._temporarily_stage_eqnorm_local_checkpoint(model_value, variant):
-            return root.EqnormCalculator(
-                model_name="eqnorm",
-                model_variant=variant,
-                device=device,
-                compile=compile_flag,
+    with _EQNORM_CREATION_LOCK:
+        if model_reference.kind is root.ModelReferenceKind.LOCAL_PATH:
+            variant = _resolve_eqnorm_variant(model_value, bcar_tags)
+            return _load_eqnorm_local_checkpoint(
+                root.EqnormCalculator, model_value, variant, model_name="eqnorm",
+                model_variant=variant, device=device, compile=compile_flag,
             )
-    spec, _ = root._ensure_eqnorm_named_model_checkpoint(model_value)
-    variant = _resolve_eqnorm_variant(
-        model_value,
-        bcar_tags,
-        named_variant=spec["model_variant"],
-    )
-    return root.EqnormCalculator(
-        model_name="eqnorm",
-        model_variant=variant,
-        device=device,
-        compile=compile_flag,
-    )
+        spec, _ = root._ensure_eqnorm_named_model_checkpoint(model_value)
+        variant = _resolve_eqnorm_variant(
+            model_value,
+            bcar_tags,
+            named_variant=spec["model_variant"],
+        )
+        return root.EqnormCalculator(
+            model_name="eqnorm",
+            model_variant=variant,
+            device=device,
+            compile=compile_flag,
+        )

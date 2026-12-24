@@ -5,7 +5,7 @@ import subprocess
 import sys
 import threading
 from argparse import Namespace
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -693,13 +693,60 @@ def test_orb_remote_uri_and_compile_reach_the_model_factory(
         vpmdk, "ORB_PRETRAINED_MODELS", {vpmdk.DEFAULT_ORB_MODEL: factory}
     )
 
-    tags = {"MODEL": "https://example.invalid/orb-weights.ckpt", "DEVICE": "cpu"}
+    tags = {"MODEL": "https://example.invalid/orb-weights.ckpt", "DEVICE": "cpu",
+            "ORB_MODEL": vpmdk.DEFAULT_ORB_MODEL}
     if compile_tag is not None:
         tags["ORB_COMPILE"] = compile_tag
     vpmdk._build_orb_calculator(tags)
 
     assert seen["weights_path"] == "https://example.invalid/orb-weights.ckpt"
     assert seen["compile"] is expected
+
+
+@pytest.mark.parametrize("source", ["local", "https", "hf"])
+def test_orb_infers_registered_architecture_from_checkpoint_name(tmp_path, monkeypatch, capsys, source):
+    model = "orb-v3-conservative-inf-omat"
+    name = "ORB_V3_CONSERVATIVE_INF_OMAT-20250404.ckpt"
+    if source == "local":
+        path = tmp_path / name
+        path.touch()
+        weights = str(path)
+    elif source == "https":
+        weights = f"https://example.invalid/{name}?download=true"
+    else:
+        weights = f"hf://owner/repo/{name}"
+    monkeypatch.setattr(vpmdk, "ORBCalculator", lambda model, device=None: model)
+    monkeypatch.setattr(vpmdk, "ORB_PRETRAINED_MODELS", {model: lambda **kwargs: kwargs})
+
+    assert vpmdk._build_orb_calculator({"MODEL": weights})["weights_path"] == weights
+    assert f"using architecture {model}" in capsys.readouterr().out
+
+
+def test_orb_requires_explicit_architecture_for_unrecognized_weights(tmp_path, monkeypatch):
+    model = "orb-v3-conservative-inf-omat"
+    weights = tmp_path / f"{model}-fine-tuned-20250404.ckpt"
+    weights.touch()
+    monkeypatch.setattr(vpmdk, "ORBCalculator", lambda model, device=None: model)
+    monkeypatch.setattr(vpmdk, "ORB_PRETRAINED_MODELS", {model: lambda **kwargs: kwargs})
+
+    with pytest.raises(ValueError, match=f"Set ORB_MODEL.*Available: {model}"):
+        vpmdk._build_orb_calculator({"MODEL": str(weights)})
+
+
+def test_orb_explicit_architecture_overrides_filename_with_warning(tmp_path, monkeypatch, capsys):
+    model = "orb-v3-conservative-inf-omat"
+    weights = tmp_path / f"{model}-20250404.ckpt"
+    weights.touch()
+    monkeypatch.setattr(vpmdk, "ORBCalculator", lambda model, device=None: model)
+    monkeypatch.setattr(vpmdk, "ORB_PRETRAINED_MODELS", {
+        vpmdk.DEFAULT_ORB_MODEL: lambda **kwargs: "explicit",
+        model: lambda **kwargs: "inferred",
+    })
+
+    assert vpmdk._build_orb_calculator({
+        "MODEL": str(weights), "ORB_MODEL": vpmdk.DEFAULT_ORB_MODEL,
+    }) == "explicit"
+    assert f"filename names {model}, but ORB_MODEL selects {vpmdk.DEFAULT_ORB_MODEL}" in capsys.readouterr().out
 
 
 def test_orb_omitted_model_uses_the_factory_default_weights(monkeypatch: pytest.MonkeyPatch):
@@ -2796,23 +2843,19 @@ def test_eqnorm_uses_checkpoint_path_and_bcar_tags(
     model_path.write_text("dummy")
     seen: dict[str, object] = {}
 
-    @contextmanager
-    def fake_stage(path: str, variant: str):
-        seen["staged_path"] = path
-        seen["variant"] = variant
-        yield f"/tmp/{variant}.pt"
-
     def fake_safe_globals():
         seen["safe_globals"] = True
 
     def fake_calc(*, model_name, model_variant, device="cpu", compile=False):
+        path = Path(os.path.expanduser(f"~/.cache/{model_name}/{model_variant}.pt"))
+        seen["contents"] = path.read_text()
+        seen["path"] = path
         seen["model_name"] = model_name
         seen["model_variant"] = model_variant
         seen["device"] = device
         seen["compile"] = compile
         return "eqnorm"
 
-    monkeypatch.setattr(vpmdk, "_temporarily_stage_eqnorm_local_checkpoint", fake_stage)
     monkeypatch.setattr(vpmdk, "_ensure_eqnorm_torch_safe_globals", fake_safe_globals)
     monkeypatch.setattr(vpmdk, "EqnormCalculator", fake_calc)
 
@@ -2821,9 +2864,9 @@ def test_eqnorm_uses_checkpoint_path_and_bcar_tags(
     )
 
     assert calc == "eqnorm"
+    assert not seen.pop("path").exists()
     assert seen == {
-        "staged_path": str(model_path),
-        "variant": "eqnorm-omat",
+        "contents": "dummy",
         "safe_globals": True,
         "model_name": "eqnorm",
         "model_variant": "eqnorm-omat",
@@ -2870,44 +2913,100 @@ def test_eqnorm_accepts_named_model_and_defaults(monkeypatch: pytest.MonkeyPatch
     }
 
 
-def test_eqnorm_restores_named_cache_after_local_checkpoint(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    local_checkpoint = tmp_path / "custom-eqnorm.pt"
-    local_checkpoint.write_text("local-weights")
-    cache_dir = tmp_path / ".cache" / "eqnorm"
-    cache_dir.mkdir(parents=True)
-    named_cache_path = cache_dir / "eqnorm-omat.pt"
-    named_cache_path.write_text("official-weights")
-    seen: dict[str, object] = {}
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_eqnorm_parallel_local_checkpoints_leave_inputs_and_cache_untouched(tmp_path, monkeypatch, fail_first):
+    cache = tmp_path / ".cache" / "eqnorm"
+    cache.mkdir(parents=True)
+    official = cache / "eqnorm-mptrj.pt"
+    official.write_text("official")
+    paths = [tmp_path / name for name in ("first.pt", "second.pt")]
+    for path in paths:
+        path.write_text(path.stem)
+    original_expanduser = os.path.expanduser
 
-    original_expanduser = vpmdk.os.path.expanduser
-
-    def fake_expanduser(path: str) -> str:
-        if path == "~/.cache/eqnorm":
-            return str(cache_dir)
+    def fake_expanduser(path):
+        if path.startswith("~/.cache/eqnorm"):
+            return str(tmp_path) + path[1:]
         return original_expanduser(path)
 
-    def fake_safe_globals():
-        seen["safe_globals"] = True
+    first_loading = threading.Event()
+    second_started = threading.Event()
+    load_paths = []
 
-    def fake_calc(*, model_name, model_variant, device="cpu", compile=False):
-        seen["loaded_contents"] = named_cache_path.read_text()
-        return "eqnorm"
+    def fake_calc(*, model_name, model_variant, **kwargs):
+        path = Path(os.path.expanduser(f"~/.cache/{model_name}/{model_variant}.pt"))
+        load_paths.append(path)
+        contents = path.read_text()
+        if contents == "first":
+            first_loading.set()
+            assert second_started.wait(5)
+            assert official.read_text() == "official"
+            assert not official.is_symlink()
+            if fail_first:
+                raise ValueError("bad weights")
+        return contents
 
-    monkeypatch.setattr(vpmdk.os.path, "expanduser", fake_expanduser)
-    monkeypatch.setattr(vpmdk, "_ensure_eqnorm_torch_safe_globals", fake_safe_globals)
+    def build(path):
+        return vpmdk._build_eqnorm_calculator(
+            {"MODEL": str(path), "EQNORM_VARIANT": "eqnorm-mptrj"}
+        )
+
+    def build_second():
+        second_started.set()
+        return build(paths[1])
+
+    monkeypatch.setattr(os.path, "expanduser", fake_expanduser)
+    monkeypatch.setattr(vpmdk, "_ensure_eqnorm_torch_safe_globals", lambda: None)
     monkeypatch.setattr(vpmdk, "EqnormCalculator", fake_calc)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(build, paths[0])
+        assert first_loading.wait(5)
+        second = pool.submit(build_second)
+        if fail_first:
+            with pytest.raises(ValueError, match="bad weights"):
+                first.result(5)
+        else:
+            assert first.result(5) == "first"
+        assert second.result(5) == "second"
 
-    calc = vpmdk._build_eqnorm_calculator(
-        {"MODEL": str(local_checkpoint), "EQNORM_VARIANT": "eqnorm-omat"}
-    )
+    assert [path.read_text() for path in (*paths, official)] == ["first", "second", "official"]
+    assert not any(path.is_symlink() for path in (*paths, official))
+    assert list(cache.iterdir()) == [official]
+    assert len(set(load_paths)) == 2
+    assert all(not path.parent.exists() for path in load_paths)
 
-    assert calc == "eqnorm"
-    assert seen["safe_globals"] is True
-    assert seen["loaded_contents"] == "local-weights"
-    assert named_cache_path.read_text() == "official-weights"
-    assert not list(cache_dir.glob(".eqnorm-omat.vpmdk-backup-*.pt"))
+
+def test_eqnorm_rejects_an_unrecognized_local_checkpoint_lookup(tmp_path, monkeypatch):
+    checkpoint = tmp_path / "eqnorm-mptrj.pt"
+    checkpoint.write_text("local")
+
+    def unexpected_lookup(**kwargs):
+        pytest.fail("An unsupported constructor must not run")
+
+    monkeypatch.setattr(vpmdk, "_ensure_eqnorm_torch_safe_globals", lambda: None)
+    monkeypatch.setattr(vpmdk, "EqnormCalculator", unexpected_lookup)
+    with pytest.raises(RuntimeError, match="checkpoint lookup cannot be isolated"):
+        vpmdk._build_eqnorm_calculator({"MODEL": str(checkpoint)})
+
+
+@pytest.mark.parametrize("legacy_symlink", [True, False])
+def test_eqnorm_warns_about_legacy_named_cache(tmp_path, monkeypatch, capsys, legacy_symlink):
+    cache = tmp_path / ".cache" / "eqnorm"
+    cache.mkdir(parents=True)
+    checkpoint = cache / "eqnorm-mptrj.pt"
+    if legacy_symlink:
+        source = tmp_path / "user.pt"
+        source.write_text("old")
+        checkpoint.symlink_to(source)
+    else:
+        checkpoint.write_text("old")
+        (cache / ".eqnorm-mptrj.vpmdk-backup-1.pt").write_text("backup")
+    monkeypatch.setattr(os.path, "expanduser", lambda path: str(cache))
+    monkeypatch.setattr(vpmdk, "_ensure_eqnorm_torch_safe_globals", lambda: None)
+    monkeypatch.setattr(vpmdk, "EqnormCalculator", lambda **kwargs: checkpoint.read_text())
+    assert vpmdk._build_eqnorm_calculator({}) == "old"
+    assert capsys.readouterr().out.count("older VPMDK release") == 1
+    assert checkpoint.is_symlink() == legacy_symlink
 
 
 def test_eqnorm_missing_checkpoint_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -3257,6 +3356,38 @@ def test_alphanet_infers_config_next_to_checkpoint_symlink(
         "config_file": str(config_path),
         "ckpt_path": str(model_link),
     }
+
+
+@pytest.mark.parametrize("suffix,keys,error", [
+    ("ckpt", {"model.weight": 1, "model.bias": 2}, None),
+    ("ckpt", {"model.weight": 1}, r"missing learned parameters \(1\).*model\.bias"),
+    ("ckpt", {"state_dict": {"l.model.weight": 1}}, r"Lightning.*alphanet\.state_dict.*--prefix"),
+    ("pt", {"model.weight": 1}, None),
+])
+def test_alphanet_local_checkpoint_keys(tmp_path, monkeypatch, suffix, keys, error):
+    path = tmp_path / f"checkpoint.{suffix}"
+    path.touch()
+    (tmp_path / "config.json").touch()
+    parameters = {"model.weight": object(), "model.bias": object()}
+    calculator = SimpleNamespace(model=SimpleNamespace(
+        state_dict=lambda: {**parameters, "fzbl_w": object()},
+        named_parameters=lambda: parameters.items(),
+    ))
+    loaded = []
+
+    def load(path, *, map_location):
+        loaded.append((path, map_location))
+        return keys
+
+    monkeypatch.setattr(vpmdk, "AlphaNetCalculator", lambda **kwargs: calculator)
+    monkeypatch.setattr(vpmdk, "_load_alphanet_config", lambda *args, **kwargs: object())
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(load=load))
+    if error:
+        with pytest.raises(ValueError, match=error):
+            vpmdk._build_alphanet_calculator({"MODEL": str(path)})
+    else:
+        assert vpmdk._build_alphanet_calculator({"MODEL": str(path)}) is calculator
+    assert loaded == ([(str(path), "cpu")] if suffix == "ckpt" else [])
 
 
 def test_alphanet_accepts_named_model_and_defaults(
@@ -4766,7 +4897,7 @@ def test_optional_backend_species_preflight_is_input_error_for_cli_and_resident(
     assert exc.value.code == 1
     assert "elements (Po)" in capsys.readouterr().err
 
-    loaded, tags, base_dir = server._load_backend_for_server(str(tmp_path), None)
+    loaded, tags, base_dir, _ = server._load_backend_for_server(str(tmp_path), None)
     socket_path = str(tmp_path / "server.sock")
     resident = server.VPMDKServer(socket_path, loaded, tags, backend_base_dir=base_dir)
     ready = threading.Event()

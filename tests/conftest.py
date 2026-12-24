@@ -128,9 +128,14 @@ def _install_pymatgen_stubs() -> None:
     class Incar(dict):
         @classmethod
         def from_file(cls, path):
-            data = cls()
             with open(path) as f:
-                for line in f:
+                return cls.from_str(f.read())
+
+        @classmethod
+        def from_str(cls, text):
+            data = cls()
+            for raw_line in text.splitlines():
+                for line in raw_line.split(";"):
                     for comment in ("#", "!"):
                         if comment in line:
                             line = line.split(comment, 1)[0]
@@ -292,6 +297,7 @@ def prepare_inputs(data_dir: Path):
 
         incar_lines = (data_dir / "INCAR").read_text().splitlines()
         if incar_overrides:
+            incar_lines = [line for line in incar_lines if line.split("=", 1)[0].strip() not in incar_overrides]
             for key, value in incar_overrides.items():
                 incar_lines.append(f"{key} = {value}")
         (target / "INCAR").write_text("\n".join(incar_lines) + "\n")

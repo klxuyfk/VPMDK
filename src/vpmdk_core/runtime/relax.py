@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import sys
 from contextlib import contextmanager
-from typing import Callable, List
+from typing import Callable
 
 from ase import Atoms
 
@@ -172,14 +172,7 @@ def _temporarily_freeze_atoms(atoms, freeze_required: bool):
         original_constraints = base_constraints
 
     frozen = _root().FixAtoms(indices=list(range(len(atoms))))
-    # Mark it as VPMDK's OWN device for holding the ions while only the cell
-    # relaxes (ISIF 5/6/7). The VASP-compat recorder reads forces with
-    # apply_constraint=True, so this constraint zeroed the OUTCAR TOTAL-FORCE
-    # table, "FORCES: max atom, RMS", the total drift and the vasprun.xml forces
-    # varray -- a run with real residual forces looked perfectly converged. Real
-    # VASP reports the physical forces for these ISIF modes; the marker lets the
-    # recorder drop THIS constraint (and only this one, so a user's selective
-    # dynamics still applies) while reading them.
+    # Keep the internal cell-relaxation freeze out of CONTCAR and the force summary.
     setattr(frozen, _INTERNAL_ISIF_FREEZE_MARKER, True)
     atoms.set_constraint(base_constraints + [frozen])
     try:

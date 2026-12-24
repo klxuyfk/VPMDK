@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from typing import Any
 
 import numpy as np
 
@@ -19,6 +18,14 @@ from .models import (
     SinglePointResult,
 )
 from .observers import coerce_observer
+from .runtime.common import _degrees_of_freedom_or_none
+from .runtime.md import (
+    _ConstantVelocity,
+    _NoseHoover,
+    _incar_md_degrees_of_freedom,
+    _incar_md_method,
+    _nose_hoover_mass,
+)
 
 
 def _root():
@@ -32,8 +39,10 @@ def _build_result(atoms, calculator, potential_energy: float) -> CalculationResu
     forces = root._safe_get_forces(atoms)
     stress = root._safe_get_stress_matrix(atoms, mode="full")
     resolved_calculator = getattr(atoms, "calc", None)
+    snapshot = atoms.copy()
+    snapshot.calc = resolved_calculator
     return CalculationResult(
-        atoms=atoms,
+        atoms=snapshot,
         calculator=resolved_calculator if resolved_calculator is not None else calculator,
         potential_energy=float(potential_energy),
         forces=forces,
@@ -414,15 +423,20 @@ def execute_md(
     root = _root()
     observer = coerce_observer(observer)
     mdalgo = config.effective_mdalgo
+    incar = config.compat
+    smass = incar.incar_smass if incar is not None else None
     context = context or RunContext(
         mode="md",
         ibrion=0,
         isif=config.effective_isif,
         potim=config.timestep_fs,
         mdalgo=mdalgo,
+        smass=smass,
     )
     atoms.calc = root._resolve_calculator(calculator)
-    if observer is not None:
+    compat_output = context.vasp_compat is not None and context.vasp_compat.enabled
+    # For advancing compatibility runs, wait for driver setup before overwriting outputs.
+    if observer is not None and (config.steps == 0 or not compat_output):
         observer.on_start(atoms, context)
 
     if config.steps == 0:
@@ -452,13 +466,52 @@ def execute_md(
         return result
 
     target_end = config.temperature if config.temperature_end is None else config.temperature_end
+    method = _incar_md_method(mdalgo, smass) if smass is not None else None
+    use_incar_temperature = method is not None and method != "ase"
+    timestep = config.timestep_fs * root.units.fs
+    mass = None
+    if method in {"nose-hoover", "rescale"} and min(config.temperature, target_end) < 0:
+        raise root.WorkdirInputError("TEBEG and TEEND must not be negative for this SMASS mode.")
+    if method == "nose-hoover":
+        peak_temperature = max(config.temperature, target_end)
+        mass = _nose_hoover_mass(atoms, smass, config.timestep_fs, peak_temperature)
+        if mass <= 0:
+            print("Warning: SMASS gives zero Nose mass. Using NVE.")
+            method = "nve"
+        else:
+            thermal_energy = _incar_md_degrees_of_freedom(atoms) * root.units.kB * peak_temperature
+            period = "undefined at 0 K"
+            if thermal_energy > 0:
+                period_fs = 2.0 * np.pi * np.sqrt(mass / (2.0 * thermal_energy)) / root.units.fs
+                period = f"{period_fs:g} fs"
+                if smass > 0 and period_fs < 10 * config.timestep_fs:
+                    print("Warning: SMASS gives a Nose-Hoover period shorter than 10 MD steps. "
+                          "Integration may be unstable.")
+            print(f"MD: Nose-Hoover NVT (SMASS={smass:g}, Q={mass:g} amu A^2, period {period}).")
+    if method == "nve":
+        advice = " Set SMASS=0 or a positive value to enable the thermostat." if mdalgo == 2 else ""
+        print(f"MD: velocity-Verlet NVE (MDALGO={mdalgo}, SMASS={smass:g}).{advice}")
+        if target_end != config.temperature:
+            print("Warning: TEEND is ignored for NVE dynamics.")
+    if method == "rescale":
+        interval = int(config.thermostat_kwargs.get("NBLOCK", 1))
+        print(f"MD: velocity scaling from step 1 every {interval} step(s). NBLOCK sets only that interval.")
+    if method == "constant-velocity":
+        print("MD: constant-velocity motion (SMASS=-2).")
+    if method == "ase":
+        thermostat = {1: "Andersen", 3: "Langevin", 4: "Nose-Hoover chain", 5: "CSVR"}[mdalgo]
+        print(f"MD: {thermostat} (MDALGO={mdalgo}).")
+        if incar.incar_smass_explicit:
+            print(f"Warning: MDALGO={mdalgo} ignores SMASS.")
+    if method in {"nve", "rescale", "constant-velocity", "nose-hoover"}:
+        mdalgo = 0  # These modes do not use ASE's thermostat selection or guards.
     # Measured per thermostat in ase 3.29. A NEGATIVE absolute temperature makes ASE
     # take the square root of a negative number with no exception at all, so the
     # trajectory silently becomes nan and the nan surfaces far away as a raw
     # ValueError from the energy formatter -- reported as calculation_error, i.e.
     # exit 2, which the server-mode exit-code contract documents as RETRYABLE for a permanently
     # invalid INCAR. Caught up front it is exit 1 instead.
-    #   MDALGO 2/4 (Nose-Hoover chain): T <= 0 breaks (Q = 3NkT*tdamp^2 = 0).
+    #   ASE's Nose-Hoover chain: T <= 0 gives zero thermostat mass.
     #   MDALGO 5   (CSVR/Bussi):        T <= 0 breaks ("Initial kinetic energy is
     #                                  zero" from ase.md.bussi).
     #   MDALGO 1/3 (Andersen/Langevin): T = 0 is FINE -- it is the legal 0 K limit
@@ -487,8 +540,16 @@ def execute_md(
             "or choose a positive temperature ramp."
         )
 
-    if config.compat is not None and config.compat.use_initial_velocities:
-        print("Using initial velocities from POSCAR.")
+    initialize_velocities = config.initialize_velocities
+    has_velocities = bool(np.any(atoms.get_momenta()))
+    if initialize_velocities is False or (initialize_velocities is None and has_velocities):
+        if smass is not None:
+            print("Using initial velocities from POSCAR.")
+        elif has_velocities:
+            if _degrees_of_freedom_or_none(atoms):
+                print(f"Using supplied initial velocities (temperature {atoms.get_temperature():.2f} K).")
+            else:
+                print("Using supplied initial velocities.")
     elif config.temperature <= 0:
         velocities = atoms.get_velocities()
         if velocities is None:
@@ -498,20 +559,30 @@ def execute_md(
     else:
         root._thermalize_momenta(atoms, config.temperature)
 
+    if mdalgo == 5 and np.isclose(atoms.get_kinetic_energy(), 0.0, rtol=0, atol=1e-12):
+        raise root.WorkdirInputError(
+            "CSVR (Bussi) dynamics require nonzero initial kinetic energy. "
+            "Supply nonzero velocities or allow velocity initialization."
+        )
+
     # Wrapped only for the dynamics run and restored before the result is
     # built: _build_result publishes atoms.calc as result.calculator, and a
     # resident server reuses the calculator across jobs.
     resolved_md_calculator = atoms.calc
     atoms.calc = _MDDivergenceGuardCalculator(resolved_md_calculator)
     try:
-        dyn, update_temperature = root._select_md_dynamics(
-            atoms,
-            mdalgo,
-            config.timestep_fs,
-            config.temperature,
-            config.smass,
-            config.thermostat_kwargs,
-        )
+        if method == "nose-hoover":
+            dyn = _NoseHoover(atoms, timestep, mass=mass, temperature=config.temperature)
+            update_temperature = dyn.set_temperature
+        elif method == "constant-velocity":
+            dyn = _ConstantVelocity(atoms, timestep, logfile=None)
+        else:
+            dyn, update_temperature = root._select_md_dynamics(
+                atoms, mdalgo, config.timestep_fs, config.temperature,
+                config.smass if method is None else None, config.thermostat_kwargs,
+            )
+        if observer is not None and compat_output:
+            observer.on_start(atoms, context)
         recorded_steps: list[RunStep] = []
         nose_hoover_class = root.NoseHooverChainNVT
         uses_nose_hoover = isinstance(nose_hoover_class, type) and isinstance(
@@ -519,6 +590,12 @@ def execute_md(
         )
 
         for step_index in range(1, config.steps + 1):
+            if method is not None:
+                target = config.temperature + (target_end - config.temperature) * step_index / config.steps
+                if method == "rescale" and (step_index - 1) % interval == 0:
+                    root._rescale_velocities(atoms, target, ndof=_incar_md_degrees_of_freedom(atoms))
+                elif method in {"nose-hoover", "ase"} and target_end != config.temperature:
+                    update_temperature(target)
             dyn.run(1)
             _wrap_atoms_preserving_calculator_cache(
                 atoms, integration_positions=getattr(dyn, "_q", None) if uses_nose_hoover else None
@@ -526,7 +603,12 @@ def execute_md(
             potential_energy = float(atoms.get_potential_energy())
             kinetic_energy = root._extract_numeric_attribute(atoms, ("get_kinetic_energy",))
             thermostat_potential, thermostat_kinetic = root._thermostat_energy_terms(dyn)
-            temperature = root._extract_numeric_attribute(atoms, ("get_temperature",))
+            if use_incar_temperature:
+                temperature = 2.0 * kinetic_energy / (_incar_md_degrees_of_freedom(atoms) * root.units.kB)
+            elif _degrees_of_freedom_or_none(atoms) == 0:
+                temperature = 0.0
+            else:
+                temperature = root._extract_numeric_attribute(atoms, ("get_temperature",))
             step = RunStep(
                 index=step_index,
                 potential_energy=potential_energy,
@@ -539,7 +621,7 @@ def execute_md(
             recorded_steps.append(step)
             if observer is not None:
                 observer.on_step(atoms, step, context)
-            if config.steps > 1 and step_index < config.steps and target_end != config.temperature:
+            if method is None and config.steps > 1 and step_index < config.steps and target_end != config.temperature:
                 next_temp = config.temperature + (
                     (target_end - config.temperature) * step_index / (config.steps - 1)
                 )

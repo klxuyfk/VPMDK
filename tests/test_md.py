@@ -175,7 +175,6 @@ def test_run_md_executes_multiple_steps(tmp_path, load_atoms):
             self.steps.append(n)
             atoms.positions += 0.01
 
-    written: list[str] = []
     xdat_steps: list[int] = []
     updates: list[float] = []
     captured: dict[str, DummyDynamics] = {}
@@ -198,11 +197,6 @@ def test_run_md_executes_multiple_steps(tmp_path, load_atoms):
         lambda *a, **k: None,
     )
     monkeypatch.setattr(vpmdk, "_write_xdatcar_step", lambda filename, atoms, step: xdat_steps.append(step))
-    monkeypatch.setattr(
-        vpmdk,
-        "write",
-        lambda filename, atoms, direct=True: written.append(filename),
-    )
     try:
         energy = vpmdk.run_md(
             atoms,
@@ -218,9 +212,9 @@ def test_run_md_executes_multiple_steps(tmp_path, load_atoms):
 
     assert isinstance(energy, float)
     assert xdat_steps == [0, 1, 2]
-    assert "CONTCAR" in written
+    assert (tmp_path / "CONTCAR").is_file()
     assert captured["dyn"].steps == [1, 1, 1]
-    assert updates == [525.0, 600.0]
+    assert updates == []
     outcar = (tmp_path / "OUTCAR").read_text()
     assert "direct lattice vectors                 reciprocal lattice vectors" in outcar
     assert "k-points in reciprocal lattice and weights" in outcar
@@ -290,11 +284,12 @@ def test_md_wrap_preserves_equivalent_periodic_calculator_results(
     assert np.all(scaled[:, atoms.get_pbc()] < 1.0)
 
 
-@pytest.mark.parametrize("thermostat", ["nve", "nose-hoover"])
+@pytest.mark.parametrize("thermostat", ["nve", "nose-hoover", "incar-nose-hoover"])
 def test_named_backend_md_reuses_results_across_periodic_wrap(monkeypatch, thermostat):
     from ase import Atoms
     from ase.calculators.calculator import Calculator, all_changes
     from vpmdk_core import execution
+    from vpmdk_core.compat.vasp import VaspMDConfig
     from vpmdk_core.observers import RunObserver
 
     class PeriodicCalculator(Calculator):
@@ -328,7 +323,10 @@ def test_named_backend_md_reuses_results_across_periodic_wrap(monkeypatch, therm
     monkeypatch.setattr(vpmdk, "_build_mace_calculator", lambda tags: PeriodicCalculator())
     initial = Atoms("Al2", positions=[[0.005, 0, 0], [2, 2, 2]], cell=[4.] * 3, pbc=True)
     backend = vpmdk.BackendConfig(mlp="MACE", device="cpu")
-    config = vpmdk.MDConfig(steps=4, temperature=300.0, thermostat=thermostat)
+    if thermostat == "incar-nose-hoover":
+        config = vpmdk.MDConfig(steps=4, temperature=300.0, compat=VaspMDConfig(mdalgo=2, incar_smass=0))
+    else:
+        config = vpmdk.MDConfig(steps=4, temperature=300.0, thermostat=thermostat)
     wrapped_frames = Trajectory()
     wrapped = vpmdk.md(initial.copy(), backend, config=config, observer=wrapped_frames)
 
@@ -453,7 +451,6 @@ def test_run_md_writes_lammps_dump_on_interval(tmp_path, load_atoms):
     monkeypatch.setattr(
         vpmdk, "_write_lammps_trajectory_step", lambda path, atoms, step: lammps_steps.append(step)
     )
-    monkeypatch.setattr(vpmdk, "write", lambda filename, atoms, direct=True: None)
 
     try:
         vpmdk.run_md(
@@ -563,12 +560,13 @@ def test_select_md_dynamics_andersen_uses_probability(load_atoms, monkeypatch):
     created: dict[str, object] = {}
 
     class DummyAndersen:
-        def __init__(self, atoms, timestep, temperature_K, andersen_prob, logfile=None):
+        def __init__(self, atoms, timestep, temperature_K, andersen_prob, fixcm, logfile=None):
             created.update(
                 {
                     "timestep": timestep,
                     "temperature": temperature_K,
                     "prob": andersen_prob,
+                    "fixcm": fixcm,
                     "logfile": logfile,
                 }
             )
@@ -592,6 +590,7 @@ def test_select_md_dynamics_andersen_uses_probability(load_atoms, monkeypatch):
 
     assert isinstance(dyn, DummyAndersen)
     assert created["prob"] == 0.2
+    assert created["fixcm"] is True
 
     updater(360.0)
     assert created["updates"] == [360.0]
@@ -624,6 +623,7 @@ def test_select_md_dynamics_langevin_converts_gamma(load_atoms, monkeypatch):
             timestep,
             temperature_K=None,
             friction=None,
+            fixcm=True,
             logfile=None,
         ):
             captured.update(
@@ -631,6 +631,7 @@ def test_select_md_dynamics_langevin_converts_gamma(load_atoms, monkeypatch):
                     "timestep": timestep,
                     "temperature": temperature_K,
                     "friction": friction,
+                    "fixcm": fixcm,
                     "logfile": logfile,
                 }
             )
@@ -650,6 +651,7 @@ def test_select_md_dynamics_langevin_converts_gamma(load_atoms, monkeypatch):
     )
 
     assert isinstance(dyn, DummyLangevin)
+    assert captured["fixcm"] is False
     expected = 15.0 / 1000.0 / vpmdk.units.fs
     assert pytest.approx(captured["friction"], rel=1e-12) == expected
 
@@ -1208,45 +1210,47 @@ def test_md_potim_guard_matches_what_ase_actually_breaks_on(
 
 
 @pytest.mark.parametrize(
-    "incar,expected,warns",
+    "mdalgo,smass,method",
     [
-        # Every algorithm _select_md_dynamics implements passes through silently.
-        ({"MDALGO": 0}, 0, False),
-        ({"MDALGO": 1}, 1, False),
-        ({"MDALGO": 2}, 2, False),
-        ({"MDALGO": 3}, 3, False),
-        ({"MDALGO": 4}, 4, False),
-        ({"MDALGO": 5}, 5, False),
-        # Anything else fell through to bare velocity-Verlet with no warning.
-        ({"MDALGO": 13}, 0, True),
-        ({"MDALGO": 6}, 0, True),
-        ({"MDALGO": -1}, 0, True),
-        # SMASS still selects the thermostat when MDALGO is omitted or 0...
-        ({"SMASS": 1.0}, 2, False),
-        ({"SMASS": -3.0}, 3, False),
-        ({"MDALGO": 0, "SMASS": 1.0}, 2, False),
-        # ...but must NOT promote an explicit out-of-range MDALGO, or the
-        # warning would announce an NVE run that does not happen.
-        ({"MDALGO": 13, "SMASS": 1.0}, 0, True),
+        (None, None, "nve"),
+        (0, -3, "nve"),
+        (0, -2.5, "nve"),
+        (0, 0, "nose-hoover"),
+        (None, 2, "nose-hoover"),
+        (None, -1, "rescale"),
+        (0, -2, "constant-velocity"),
+        (2, None, "nve"),
+        (2, -1, "nve"),
+        (2, -2, "nve"),
+        (2, -3, "nve"),
+        (2, 0, "nose-hoover"),
+        (2, 2, "nose-hoover"),
+        (1, -3, "ase"),
+        (3, -2, "ase"),
+        (4, 2, "ase"),
+        (5, 0, "ase"),
+        (13, 1, "nve"),
     ],
 )
-def test_unsupported_mdalgo_falls_back_to_nve_out_loud(
-    capsys, incar: dict, expected: int, warns: bool
-):
-    settings = vpmdk._load_incar_settings({"IBRION": 0, **incar})
+def test_incar_mdalgo_and_smass_selection(capsys, mdalgo, smass, method):
+    from vpmdk_core.runtime.md import _incar_md_method
 
-    assert settings.mdalgo == expected
-    warned = "MDALGO" in capsys.readouterr().out
-    assert warned is warns
+    incar = {"IBRION": 0}
+    if mdalgo is not None:
+        incar["MDALGO"] = mdalgo
+    if smass is not None:
+        incar["SMASS"] = smass
+    settings = vpmdk._load_incar_settings(incar)
+    assert settings.mdalgo == (mdalgo or 0)
+    assert settings.smass == smass
+    assert _incar_md_method(settings.mdalgo, -3 if smass is None else smass) == method
+    assert ("not supported" in capsys.readouterr().out) == (mdalgo == 13)
 
 
 @pytest.mark.parametrize(
     "smass,nhc_period,potim,expected_tdamp,warns",
     [
-        # SMASS is read as an absolute damping time in fs, so ordinary VASP
-        # Nose-mass values give a thermostat far stiffer than VPMDK's own
-        # 100*POTIM default -- measured: it pins the temperature and, depending
-        # on the cell/seed, makes the ASE chain integrator diverge to NaN.
+        # The Python API uses smass as an absolute damping time in fs.
         (0.5, None, 2.0, 0.5, True),
         (1.0, None, 2.0, 1.0, True),
         (25.0, None, 2.0, 25.0, False),
@@ -1266,8 +1270,11 @@ def test_strong_thermostat_coupling_is_reported(
     assert tdamp == pytest.approx(expected_tdamp)
     out = capsys.readouterr().out
     assert ("Nose-Hoover damping time" in out) is warns
-    if warns:
-        assert "not as VASP's Nose mass" in out
+    if warns and nhc_period is None:
+        assert "Python API's smass argument sets the damping time in fs" in out
+    if warns and nhc_period is not None:
+        assert "NHC_PERIOD sets the damping time in MD steps" in out
+        assert "SMASS" not in out
 
 
 def test_temperature_ramp_keeps_the_requested_ensemble():
@@ -1482,39 +1489,16 @@ def test_andersen_com_freeze_temperature_convention_is_disclosed(
     assert "3N-3" in out
 
 
-def test_single_atom_langevin_is_an_input_error(load_atoms, monkeypatch):
+def test_single_atom_langevin_runs():
     from ase import Atoms
 
-    class DummyLangevin:
-        def __init__(self, *args, **kwargs):
-            pass
-
-    monkeypatch.setattr(vpmdk, "Langevin", DummyLangevin)
-    monkeypatch.setattr(vpmdk, "_rescale_velocities", lambda atoms, temp: None)
-
-    one = Atoms("Si", positions=[[0.0, 0.0, 0.0]], cell=np.eye(3) * 5.4, pbc=True)
-    with pytest.raises(vpmdk.WorkdirInputError, match="at least two atoms"):
-        vpmdk._select_md_dynamics(
-            one,
-            mdalgo=3,
-            timestep=1.0,
-            initial_temperature=300.0,
-            smass=None,
-            thermostat_params={},
-        )
-
-    # Two atoms keep constructing.
-    atoms = load_atoms()
-    atoms.set_velocities([[0.02, 0.0, 0.0] for _ in range(len(atoms))])
-    dyn, _ = vpmdk._select_md_dynamics(
-        atoms,
-        mdalgo=3,
-        timestep=1.0,
-        initial_temperature=300.0,
-        smass=None,
-        thermostat_params={},
-    )
-    assert dyn is not None
+    atoms = Atoms("Si")
+    atoms.calc = DummyCalculator()
+    atoms.set_velocities([[0.02, 0.0, 0.0]])
+    dyn, _ = vpmdk._select_md_dynamics(atoms, 3, 1.0, 300.0, None, {})
+    dyn.run(1)
+    assert np.isfinite(atoms.get_positions()).all()
+    assert np.isfinite(atoms.get_momenta()).all()
 
 
 def test_lammps_dump_records_species_via_element_column(tmp_path):

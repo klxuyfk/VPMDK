@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import math
 import os
 import re
@@ -100,24 +101,6 @@ def _vasp_comment_from_atoms(atoms) -> str | None:
         if key in info and info[key] is not None:
             return _root()._normalize_vasp_comment(info[key])
     return None
-
-
-def _rewrite_vasp_structure_comment(path: str, comment: str) -> None:
-    """Replace the first POSCAR/CONTCAR line while keeping ASE's structure body."""
-
-    try:
-        with open(path, encoding="utf-8") as handle:
-            lines = handle.readlines()
-    except FileNotFoundError:
-        return
-
-    if lines:
-        lines[0] = f"{comment}\n"
-    else:
-        lines = [f"{comment}\n"]
-
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.writelines(lines)
 
 
 def _atoms_with_writable_selective_dynamics(atoms):
@@ -226,15 +209,24 @@ def _require_writable_artifact_path(path: str) -> None:
 def _write_vasp_structure(path: str, atoms, *, direct: bool = True) -> None:
     """Write POSCAR/CONTCAR-style output preserving the VASP comment line."""
 
-    # The helper subsumes the earlier directory-only check: ase.io.write
-    # infers the format by INSPECTING the target (a directory here guessed
-    # 'bundletrajectory' and raised TypeError -> misclassified exit 2), and a
-    # FIFO would block ase's own open() forever.
     _require_writable_artifact_path(path)
-    _root().write(path, _atoms_with_writable_selective_dynamics(atoms), direct=direct)
+    buffer = io.StringIO()
+    _root().write(buffer, _atoms_with_writable_selective_dynamics(atoms), format="vasp", direct=direct)
+    text = buffer.getvalue()
     comment = _vasp_comment_from_atoms(atoms)
     if comment is not None:
-        _rewrite_vasp_structure_comment(path, comment)
+        text = comment + "\n" + text.partition("\n")[2]
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+def _write_contcar_snapshot(atoms) -> None:
+    """Wrap a copy for the restart file without moving the live structure."""
+
+    snapshot = atoms.copy()
+    snapshot.wrap()
+    with _without_internal_isif_freeze(snapshot):
+        _root()._write_vasp_structure("CONTCAR", snapshot, direct=True)
 
 
 @dataclass
@@ -261,6 +253,8 @@ class _VaspCompatRecorder:
     previous_energy: float | None = None
     steps: List[_VasprunStep] = field(default_factory=list)
     hessian: np.ndarray | None = None
+    smass: float | None = None
+    selective_dynamics: np.ndarray | None = None
 
 
 @dataclass
@@ -461,6 +455,8 @@ def _estimate_neb_chain_approximation(
     next_positions: np.ndarray | None,
     cell=None,
     pbc=None,
+    neb_forces: np.ndarray | None = None,
+    total_forces: np.ndarray | None = None,
 ) -> _NebChainApproximation | None:
     """Estimate NEB chain vectors from neighboring image displacements.
 
@@ -499,12 +495,14 @@ def _estimate_neb_chain_approximation(
     else:
         tangent_vectors = tangent_raw / tangent_norm
         tangential_force = float(np.dot(forces.ravel(), tangent_vectors.ravel()))
-        chain_force_vectors = tangent_vectors * tangential_force
+        chain_force_vectors = -tangent_vectors * tangential_force
 
-    if forces.size:
-        chain_plus_total = np.sum(chain_force_vectors + forces, axis=0)
+    actual = forces if total_forces is None else total_forces
+    if neb_forces is None:
+        chain_plus_total = actual + chain_force_vectors
     else:
-        chain_plus_total = np.zeros(3, dtype=float)
+        chain_force_vectors = neb_forces - actual
+        chain_plus_total = neb_forces
 
     return _NebChainApproximation(
         tangential_force=tangential_force,
@@ -760,6 +758,7 @@ def _initialize_vasp_compat_outputs(
     potim: float | None = None,
     nfree: int | None = None,
     mdalgo: int | None = None,
+    smass: float | None = None,
     isif: int | None = None,
     neb_mode: bool = False,
     write_oszicar_pseudo_scf: bool = False,
@@ -768,6 +767,7 @@ def _initialize_vasp_compat_outputs(
     pstress_kbar: float | None = None,
     nsw_requested: int | None = None,
     preflight_artifacts: tuple = (),
+    write_initial_contcar: bool = False,
 ) -> _VaspCompatRecorder:
     """Initialize compatibility outputs and return recorder state."""
 
@@ -789,6 +789,7 @@ def _initialize_vasp_compat_outputs(
         potim=potim,
         nfree=nfree,
         mdalgo=mdalgo,
+        smass=smass,
         isif=isif,
         stress_mode=_stress_mode_from_isif(isif),
         neb_mode=neb_mode,
@@ -797,6 +798,7 @@ def _initialize_vasp_compat_outputs(
         neb_next_positions=next_positions,
         pstress_kbar=pstress_kbar,
         nsw_requested=nsw_requested,
+        selective_dynamics=_selective_dynamics_mask(atoms),
     )
 
     # One pre-computation choke point for the WRITE half of the FIFO surface
@@ -821,6 +823,8 @@ def _initialize_vasp_compat_outputs(
         _require_writable_artifact_path(artifact_name)
 
     with open("OUTCAR", "w", encoding="utf-8") as handle:
+        with open("vasprun.xml", "w", encoding="utf-8"):
+            pass
         # The suffix marks files that follow VASP's PSTRESS conventions (raw
         # stress rows, enthalpy in OSZICAR F=/E0=). Consumers that had to
         # compensate for older VPMDK output (e.g. by adding PSTRESS back
@@ -835,6 +839,8 @@ def _initialize_vasp_compat_outputs(
             handle.write(f"   ISIF   = {isif:6d}\n")
         if mdalgo is not None:
             handle.write(f"   MDALGO = {mdalgo:6d}\n")
+        if smass is not None:
+            handle.write(f"   SMASS  = {smass}    Nose mass-parameter (am)\n")
         if potim is not None:
             handle.write(f"   POTIM  = {potim:6.4f}    time-step for ionic-motion\n")
         if nfree is not None:
@@ -865,6 +871,14 @@ def _initialize_vasp_compat_outputs(
 
     with open("OSZICAR", "w", encoding="utf-8"):
         pass
+    if "XDATCAR" in preflight_artifacts:
+        try:
+            with open("XDATCAR", "r+b") as trajectory:
+                trajectory.truncate(0)
+        except FileNotFoundError:
+            pass
+    if write_initial_contcar:
+        _write_contcar_snapshot(atoms)
 
     return recorder
 
@@ -884,12 +898,15 @@ def _append_outcar_compat_step(
     neb_chain: _NebChainApproximation | None = None,
     pstress_kbar: float | None = None,
     pv_term: float = 0.0,
+    summary_forces: np.ndarray | None = None,
 ) -> None:
     """Append a VTST-friendly ionic-step block to ``OUTCAR``."""
 
     positions = np.asarray(atoms.get_positions(), dtype=float)
-    if forces.size:
-        norms = np.linalg.norm(forces, axis=1)
+    if summary_forces is None:
+        summary_forces = forces
+    if summary_forces.size:
+        norms = np.linalg.norm(summary_forces, axis=1)
         force_max = float(np.max(norms))
         force_rms = float(np.sqrt(np.mean(norms * norms)))
     else:
@@ -992,7 +1009,7 @@ def _append_outcar_compat_step(
                 tangential_force = 0.0
                 tangent_vectors = np.zeros_like(forces)
                 chain_force_vectors = np.zeros_like(forces)
-                chain_plus_total = np.zeros(3, dtype=float)
+                chain_plus_total = forces
             else:
                 tangential_force = float(neb_chain.tangential_force)
                 tangent_vectors = np.asarray(neb_chain.tangent_vectors, dtype=float)
@@ -1002,8 +1019,8 @@ def _append_outcar_compat_step(
                 if chain_force_vectors.shape != forces.shape:
                     chain_force_vectors = np.zeros_like(forces)
                 chain_plus_total = np.asarray(neb_chain.chain_plus_total, dtype=float)
-                if chain_plus_total.shape != (3,):
-                    chain_plus_total = np.zeros(3, dtype=float)
+                if chain_plus_total.shape != forces.shape:
+                    chain_plus_total = forces
 
             handle.write(
                 # VTST expects exactly two numeric fields and reads the final
@@ -1042,9 +1059,8 @@ def _append_outcar_compat_step(
             handle.write(" -------------------------------------------------------------------------------\n\n")
             handle.write(" CHAIN + TOTAL  (eV/Angst)\n")
             handle.write(" ----------------------------------------------\n")
-            handle.write(
-                f" {chain_plus_total[0]:12.5f} {chain_plus_total[1]:12.5f} {chain_plus_total[2]:12.5f}\n"
-            )
+            for force in chain_plus_total:
+                handle.write(f" {force[0]:12.5f} {force[1]:12.5f} {force[2]:12.5f}\n")
             handle.write(" ----------------------------------------------\n\n")
 
 
@@ -1118,18 +1134,7 @@ _INTERNAL_ISIF_FREEZE_MARKER = "_vpmdk_internal_isif_freeze"
 
 @contextlib.contextmanager
 def _without_internal_isif_freeze(atoms):
-    """Drop only VPMDK's own ISIF ion freeze while forces are read.
-
-    ISIF 5/6/7 hold the ions with an internally installed FixAtoms so that just
-    the cell relaxes. That is an implementation device, not something the user
-    asked for, but the recorder reads forces with apply_constraint=True, so every
-    reported force became exactly 0.0 -- and any force check (VTST, custodian, a
-    plain `grep "FORCES: max atom"`) read the run as perfectly converged. Real
-    VASP reports the physical forces in these modes.
-
-    A user's OWN constraints (selective dynamics) are left in place: only the
-    marked internal one is removed, and only for the duration of the read.
-    """
+    """Preserve the user's selective-dynamics flags in CONTCAR."""
 
     constraints = getattr(atoms, "constraints", None)
     if not constraints:
@@ -1166,31 +1171,35 @@ def _record_vasp_compat_step(
     thermostat_kinetic: float = 0.0,
     temperature: float = 0.0,
     sc_time: float = 0.0,
-    neb_chain: _NebChainApproximation | None = None,
     strict_forces: bool = False,
     apply_force_constraints: bool = True,
+    neb_forces: np.ndarray | None = None,
 ) -> None:
     """Capture step data and append compatibility records."""
 
-    with _without_internal_isif_freeze(atoms):
-        forces = _safe_get_forces(
-            atoms,
-            strict=strict_forces,
-            apply_constraint=apply_force_constraints,
-        )
+    forces = _safe_get_forces(atoms, strict=strict_forces, apply_constraint=False)
+    summary_forces = forces
+    if apply_force_constraints and getattr(atoms, "constraints", None):
+        summary_forces = forces.copy()
+        for constraint in atoms.constraints:
+            if not getattr(constraint, _INTERNAL_ISIF_FREEZE_MARKER, False):
+                constraint.adjust_forces(atoms, summary_forces)
     stress_matrix = _safe_get_stress_matrix(atoms, mode=recorder.stress_mode)
     cell = atoms.get_cell().array
     pv_term = _pressure_volume_energy(atoms, recorder.pstress_kbar)
     if recorder.ibrion == 0:
         total_energy += pv_term
-    if recorder.neb_mode and neb_chain is None:
+    neb_chain = None
+    if recorder.neb_mode:
         neb_chain = _estimate_neb_chain_approximation(
             positions=np.asarray(atoms.get_positions(), dtype=float),
-            forces=forces,
+            forces=summary_forces,
             prev_positions=recorder.neb_prev_positions,
             next_positions=recorder.neb_next_positions,
             cell=np.asarray(atoms.get_cell(), dtype=float),
             pbc=np.asarray(atoms.get_pbc(), dtype=bool),
+            neb_forces=neb_forces,
+            total_forces=forces,
         )
     _append_outcar_compat_step(
         step_index,
@@ -1207,6 +1216,7 @@ def _record_vasp_compat_step(
         neb_chain=neb_chain,
         pstress_kbar=recorder.pstress_kbar,
         pv_term=pv_term,
+        summary_forces=neb_forces if neb_forces is not None else summary_forces,
     )
     _append_oszicar_compat_step(
         recorder,
@@ -1217,7 +1227,7 @@ def _record_vasp_compat_step(
         thermostat_potential=thermostat_potential,
         thermostat_kinetic=thermostat_kinetic,
         temperature=temperature,
-        forces=forces,
+        forces=summary_forces,
         pv_term=pv_term,
     )
     recorder.steps.append(
@@ -1244,6 +1254,7 @@ def _append_structure_xml(
     cell: list[list[float]],
     scaled_positions: list[list[float]],
     name: str | None = None,
+    selective_dynamics: np.ndarray | None = None,
 ):
     """Append a minimal VASP-like ``structure`` node."""
 
@@ -1274,6 +1285,10 @@ def _append_structure_xml(
     positions = ET.SubElement(structure, "varray", {"name": "positions"})
     for row in scaled_positions:
         ET.SubElement(positions, "v").text = f"{row[0]:16.8f} {row[1]:16.8f} {row[2]:16.8f}"
+    if selective_dynamics is not None:
+        flags = ET.SubElement(structure, "varray", {"name": "selective", "type": "logical"})
+        for row in selective_dynamics:
+            ET.SubElement(flags, "v", {"type": "logical"}).text = "  ".join("T" if free else "F" for free in row)
 
     return structure
 
@@ -1364,17 +1379,22 @@ def _append_dynmat_xml(parent, recorder: _VaspCompatRecorder) -> None:
         ET.SubElement(varray, "v").text = " ".join(f"{value:18.10f}" for value in row)
 
 
-def _append_outcar_vibrations(atoms: Atoms, hessian: np.ndarray) -> None:
-    """Print normal modes for the free Cartesian components of the Hessian."""
-
+def _selective_dynamics_mask(atoms: Atoms) -> np.ndarray | None:
     free = np.ones((len(atoms), 3), dtype=bool)
-    for constraint in atoms.constraints:
+    for constraint in getattr(atoms, "constraints", ()):
         if isinstance(constraint, FixAtoms):
             free[constraint.get_indices()] = False
         elif isinstance(constraint, (FixCartesian, FixScaled)):
-            # VASP finite differences interpret selective-dynamics flags as
-            # Cartesian components, including on non-orthogonal cells.
             free[constraint.get_indices()] &= ~constraint.mask
+    return free if not free.all() else None
+
+
+def _append_outcar_vibrations(atoms: Atoms, hessian: np.ndarray) -> None:
+    """Print normal modes for the free Cartesian components of the Hessian."""
+
+    free = _selective_dynamics_mask(atoms)
+    if free is None:
+        free = np.ones((len(atoms), 3), dtype=bool)
     free_components = free.ravel()
     if not free_components.all():
         hessian = hessian[np.ix_(free_components, free_components)]
@@ -1436,7 +1456,9 @@ def _append_scstep_xml(parent, step: _VasprunStep) -> None:
     ET.SubElement(energy, "i", {"name": "e_0_energy"}).text = f"{step.potential_energy:16.8f}"
 
 
-def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
+def _write_vasprun_xml(
+    recorder: _VaspCompatRecorder, final_atoms, *, neb_converged: bool | None = None,
+) -> None:
     """Write a minimal ``vasprun.xml`` with ionic-step data."""
 
     root = ET.Element("modeling")
@@ -1473,6 +1495,8 @@ def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
         ET.SubElement(incar, "i", {"name": "NFREE", "type": "int"}).text = str(recorder.nfree)
     if recorder.mdalgo is not None:
         ET.SubElement(incar, "i", {"name": "MDALGO", "type": "int"}).text = str(recorder.mdalgo)
+    if recorder.smass is not None:
+        ET.SubElement(incar, "i", {"name": "SMASS", "type": "float"}).text = str(recorder.smass)
     if recorder.pstress_kbar is not None:
         # Real VASP echoes PSTRESS in BOTH <incar> and <parameters>, and ASE's
         # read_vasp_xml depends on parameters['pstress'] to subtract the PV
@@ -1517,11 +1541,12 @@ def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
     ET.SubElement(ionic, "i", {"name": "IBRION", "type": "int"}).text = str(recorder.ibrion)
     if recorder.isif is not None:
         ET.SubElement(ionic, "i", {"name": "ISIF", "type": "int"}).text = str(recorder.isif)
-    ET.SubElement(ionic, "i", {"name": "NSW", "type": "int"}).text = str(
-        recorder.nsw_requested
-        if recorder.nsw_requested is not None
-        else len(recorder.steps)
-    )
+    nsw = recorder.nsw_requested if recorder.nsw_requested is not None else len(recorder.steps)
+    if neb_converged is not None:
+        # The NEB summary lists images, not optimizer steps. Encode convergence
+        # for pymatgen's len(ionic_steps) < parameters['NSW'] check.
+        nsw = len(recorder.steps) + int(neb_converged)
+    ET.SubElement(ionic, "i", {"name": "NSW", "type": "int"}).text = str(nsw)
     if recorder.potim is not None:
         ET.SubElement(ionic, "i", {"name": "POTIM", "type": "float"}).text = f"{recorder.potim:.6f}"
     if recorder.nfree is not None:
@@ -1540,6 +1565,7 @@ def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
         name="initialpos",
         cell=recorder.initial_cell,
         scaled_positions=recorder.initial_scaled_positions,
+        selective_dynamics=recorder.selective_dynamics,
     )
 
     for step in recorder.steps:
@@ -1600,6 +1626,7 @@ def _write_vasprun_xml(recorder: _VaspCompatRecorder, final_atoms) -> None:
         name="finalpos",
         cell=_matrix_to_nested_list(final_atoms.get_cell().array),
         scaled_positions=_matrix_to_nested_list(final_atoms.get_scaled_positions()),
+        selective_dynamics=_selective_dynamics_mask(final_atoms),
     )
 
     tree = ET.ElementTree(root)

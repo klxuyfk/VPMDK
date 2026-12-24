@@ -56,7 +56,9 @@ Behavior:
 
 `INCAR` parsing:
 
-- the file is read through `pymatgen.io.vasp.Incar`
+- the reader removes a UTF-8 BOM and `#` and `!` comments and joins backslash
+  continuations before passing the text to `pymatgen.io.vasp.Incar`
+- the first value of a repeated tag is used, with warnings for differing values
 - unsupported tags are ignored with warnings
 - a small subset of NEB and pseudo-SCF tags are recognized specially
 - several tags may share one line separated by `;`, and a value may be continued
@@ -71,6 +73,13 @@ Behavior:
 - a VASP-4 file has no species names of its own, so the elements come from the
   `POTCAR`; without one -- or with a `POTCAR` whose entry count does not match
   the ion groups -- the run is an input error rather than a guess
+- selective-dynamics flags follow the lattice vectors during relaxation, MD,
+  and NEB. During `IBRION=5`–`8` force-constant runs they refer to Cartesian
+  components. `MDALGO=1` requires allowed directions that do not mix Cartesian
+  components. For oblique motion use `MDALGO=0` or `2` with `SMASS=0`,
+  `MDALGO=3`, or `MDALGO=5`. VPMDK minimizes energy using an orthogonal
+  projection onto the allowed directions. VASP zeros the fixed lattice
+  components of the force, so the relaxed free coordinates can differ slightly.
 
 ## Mode Selection
 
@@ -82,7 +91,7 @@ The CLI chooses one execution path:
 4. Parse `INCAR` into settings.
 5. Select one of:
    - spring-coupled ASE NEB if numbered image directories exist, `NSW > 0`,
-     and `IBRION > 0`
+     and `IBRION=1`–`3`
    - independent NEB image single points if `NSW <= 0` or `IBRION < 0`
    - independent NEB image MD if numbered image directories exist and
      `IBRION == 0`
@@ -90,6 +99,19 @@ The CLI chooses one execution path:
    - otherwise, single point if `NSW <= 0` or `IBRION < 0`
    - molecular dynamics if `IBRION == 0`
    - relaxation otherwise
+
+With `NSW > 0`, unsupported non-negative `IBRION` values are input errors in
+both flat work directories and numbered-image layouts. NEB runs with numbered
+images also reject `IBRION=5`–`8` when `NSW > 0`. For NEB, use a negative value for
+single points, `0` for independent image MD, or `1`–`3` for band optimization.
+
+At calculation start, VPMDK clears the previous `vasprun.xml` and writes the
+starting structure to `CONTCAR`. Relaxation, MD, and NEB image optimization
+refresh `CONTCAR` after each recorded step. Input errors before startup leave
+previous outputs in place. The ionic force tables in OUTCAR and `vasprun.xml`
+contain the unmodified model forces. The OUTCAR force summary also uses raw
+forces for `IBRION=5`–`8`. In other runs it uses forces after applying ionic
+constraints or the optimizer's projected forces for moving NEB images.
 
 ## Single-Point Runs
 
@@ -113,6 +135,9 @@ Hessian block into `vasprun.xml`. The values are generated from central finite
 differences of MLP forces and mass-normalized in the format expected by
 phonopy's VASP interface, so `phonopy --fc vasprun.xml` can create
 `FORCE_CONSTANTS`.
+
+Force constants from a primitive-cell calculation give valid frequencies only
+at Γ. Use a supercell for phonon bands, densities of states, and thermal properties.
 
 These modes also write frequencies and eigenvectors to `OUTCAR` from the
 same symmetric, mass-normalized Hessian, restricted to the free Cartesian components. The
@@ -183,37 +208,22 @@ and/or `PSTRESS`) therefore runs as a fixed-cell trajectory — `ISIF` and
 when they are combined with MD. To equilibrate the cell, use a relaxation
 (`IBRION=2`, `ISIF=3`) instead.
 
-MD mode uses ASE molecular-dynamics drivers, selected by `MDALGO`:
+Omitting both `MDALGO` and `SMASS` selects velocity-Verlet NVE. To use the
+single-variable Nosé–Hoover thermostat, set `SMASS=0` or a positive mass
+with `MDALGO=0` or `2`. The single-variable thermostat supports fixed atoms
+and Cartesian component constraints. `MDALGO=1`, `3`, and `5` select
+Andersen, Langevin, and CSVR. `MDALGO=4` selects the ASE Nosé–Hoover
+chain for unconstrained atoms. See the full
+[MDALGO and SMASS table](../reference/incar-tags.md#mdalgo-and-smass).
 
-- `0`: velocity-Verlet (NVE)
-- `1`: Andersen
-- `2`: Nose-Hoover chain
-- `3`: Langevin
-- `4`: Nose-Hoover chain with longer default chain length
-- `5`: Bussi / CSVR
+- Thermostats follow the linear `TEBEG` to `TEEND` target with their own
+  time constants. The single-variable Nosé mass stays fixed throughout the
+  ramp.
+- NVE uses `TEBEG` for initialization. For explicit velocity scaling during
+  MD, use `MDALGO=0` and `SMASS=-1`. `NBLOCK` sets the scaling interval.
+  Use `SMASS=-2` with `MDALGO=0` for constant-velocity motion.
+- `NHC_PERIOD` and `NHC_NCHAINS` configure only `MDALGO=4`.
 
-Additional behavior:
-
-- The initial momenta are sampled from a Maxwell–Boltzmann distribution at
-  `TEBEG`. The instantaneous kinetic temperature can differ from that target.
-  Reported temperatures use ASE's degrees-of-freedom count, which is typically
-  `3N` for unconstrained atoms.
-- `TEEND` enables linear temperature ramping from `TEBEG`, including
-  Nose-Hoover chain runs when the installed ASE exposes compatible thermostat
-  state. The ramp moves the **thermostat's target**, so the trajectory keeps the
-  canonical fluctuations of the requested `MDALGO` and follows the target with
-  that thermostat's own time constant rather than tracking it exactly. `MDALGO=0`
-  (NVE) is the exception: with no thermostat to retarget, its ramp rescales the
-  velocities to the target at every step
-- `SMASS > 0` upgrades default `MDALGO=0` to Nose-Hoover (`2`)
-- `SMASS < 0` upgrades default `MDALGO=0` to Langevin (`3`)
-- `SMASS > 0` also sets the Nose-Hoover chain damping time, read as a value in
-  **femtoseconds** — VASP's `SMASS` is a Nose *mass*, so the numbers are not
-  interchangeable. With `SMASS` omitted the damping time is `100 * POTIM`; a
-  value below `10 * POTIM` is reported as strong coupling because it pins the
-  temperature and can make the chain integrator diverge
-- `NHC_PERIOD` sets the Nose-Hoover chain damping time in MD steps, so VPMDK
-  passes `NHC_PERIOD * POTIM` as the ASE damping time
 - a complete Cartesian velocity block in `POSCAR` supplies the initial velocities
   in Å/fs if at least one component is nonzero. To restart from a VPMDK
   `CONTCAR`, copy it to `POSCAR`.
@@ -229,15 +239,16 @@ Additional behavior:
   preserves the sampled kinetic temperature if the remaining kinetic energy is
   nonzero
 - `NHC_NCHAINS=0` is VASP's NVE switch-off mode; use `MDALGO=0` in VPMDK
-  instead
-- `XDATCAR` is written for advanced MD steps
+  with `SMASS=-3` instead
+- `XDATCAR` is cleared when MD output is initialized and written for advanced
+  MD steps
 - `WRITE_LAMMPS_TRAJ=1` writes a LAMMPS text trajectory
 
 ## NEB-Like Directory Layouts
 
 When `INCAR` suggests NEB and directories such as `00`, `01`, `02`, ... exist,
 VPMDK reads those directories as a VTST-style NEB band. For normal NEB
-optimization (`NSW > 0`, `IBRION > 0`, `ICHAIN=0` or unset), VPMDK constructs
+optimization (`NSW > 0`, `IBRION=1`–`3`, `ICHAIN=0` or unset), VPMDK constructs
 an ASE `NEB` object, attaches one backend calculator per image, applies
 spring-coupled band forces, and optimizes the moving images in one band-level
 optimizer.
@@ -273,6 +284,9 @@ Additional NEB behavior:
   match `IMAGES + 2`
 - parent aggregate `OUTCAR`, `OSZICAR`, and `vasprun.xml` are synthesized from
   the final image results
+- for an optimized band, the parent's `vasprun.xml` retains the requested
+  `NSW` in `<incar>` and reports a value in `<parameters>` that lets pymatgen
+  distinguish a converged band from one that exhausted the step budget
 - a top-level `POSCAR` is optional in this mode
 - adjacent image geometries must differ; duplicate adjacent POSCAR/CONTCAR files
   cannot define a NEB tangent and produce an explicit error
@@ -345,8 +359,8 @@ Core execution-control tags such as `NSW`, `IBRION`, `EDIFFG`, `POTIM`,
 `MDALGO`, and `ISIF` are not warning-tolerant in the same way; malformed values
 there usually abort the run.
 
-Unknown `BCAR` tags are not globally validated; they are simply ignored unless
-some backend or helper explicitly consumes them.
+Unknown `BCAR` tags are ignored with a warning. A known tag on a line without
+`=` is an input error.
 
 ## Backend-Specific Configuration
 

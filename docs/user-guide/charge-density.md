@@ -89,6 +89,7 @@ DeepCDP tags:
 - `CHARGE_DEEPCDP_NMAX`
 - `CHARGE_DEEPCDP_LMAX`
 - `CHARGE_DEEPCDP_SIGMA`
+- `CHARGE_DEEPCDP_DENSITY_UNIT`
 - `CHARGE_DEEPCDP_PERIODIC`
 - `CHARGE_DEEPCDP_ACTIVATION`
 - `CHARGE_DEEPCDP_WEIGHTING_FUNCTION`
@@ -155,6 +156,7 @@ Behavior:
   exists, that checkpoint is used automatically
 - `CHARGE_DEVICE` defaults to the runner's auto-detected device
 - `CHARGE_SPIN=1` requests spin-density prediction when the checkpoint supports it
+- inference folds a copy of the coordinates into the cell along periodic axes
 - result metadata reports the resolved model path and effective model config
 
 ## DeepDFT
@@ -203,18 +205,29 @@ CHARGE_DEEPCDP_RCUT=5.0
 CHARGE_DEEPCDP_NMAX=4
 CHARGE_DEEPCDP_LMAX=4
 CHARGE_DEEPCDP_SIGMA=0.5
+CHARGE_DEEPCDP_DENSITY_UNIT=e/bohr3
 CHARGE_DEEPCDP_PERIODIC=1
 CHARGE_DEEPCDP_ACTIVATION=relu
+CHARGE_DEEPCDP_WEIGHTING_FUNCTION=poly
+CHARGE_DEEPCDP_WEIGHTING_R0=1.5
+CHARGE_DEEPCDP_WEIGHTING_C=2
+CHARGE_DEEPCDP_WEIGHTING_M=2
 ```
 
 At minimum, a DeepCDP setup needs either:
 
-- metadata that already provides species, activation, and SOAP configuration, or
+- metadata that already provides species, activation, SOAP configuration, and
+  `density_unit`, or
 - explicit `CHARGE_DEEPCDP_SPECIES`, `CHARGE_DEEPCDP_RCUT`,
-  `CHARGE_DEEPCDP_NMAX`, `CHARGE_DEEPCDP_LMAX`, and
-  `CHARGE_DEEPCDP_ACTIVATION` tags
+  `CHARGE_DEEPCDP_NMAX`, `CHARGE_DEEPCDP_LMAX`, `CHARGE_DEEPCDP_SIGMA`,
+  `CHARGE_DEEPCDP_DENSITY_UNIT`, and `CHARGE_DEEPCDP_ACTIVATION` tags.
 
-`CHARGE_DEEPCDP_SIGMA` and `CHARGE_DEEPCDP_PERIODIC` are optional overrides.
+Use the SOAP width and weighting from the checkpoint's training configuration.
+Set `e/bohr3` for upstream weights trained on CP2K cube densities and `e/A3`
+for weights trained on densities already in electrons per cubic ångström.
+VPMDK requires both a unit and a sigma before starting the force-field run and
+reports the effective SOAP settings and checkpoint unit during inference.
+`CHARGE_DEEPCDP_PERIODIC` optionally overrides the structure's periodicity.
 
 Metadata handling:
 
@@ -223,8 +236,7 @@ Metadata handling:
   `deepcdp_config.json`, `metadata.json`, or `config.json`
 - `VPMDK_DEEPCDP_METADATA` is also supported
 
-If metadata is incomplete, the missing species, activation, or SOAP parameters
-must be supplied explicitly.
+Explicit tags can supply missing metadata or override its values.
 
 ## Frozen-Core Reference for Bader Analysis
 
@@ -302,11 +314,15 @@ If both `grid_shape` and `incar` are omitted, the call fails.
 
 Returned object:
 
-- `density`: 3D charge-density array
+- `density`: 3D charge-density array in electrons per cubic ångström
 - `spin_density`: optional 3D spin-density array
 - `grid_shape`
 - `backend`
 - `metadata`
+
+`predict_charge_density()` accepts `soap_sigma` and `density_unit` for DeepCDP,
+with the same choices as the BCAR tags. The effective DeepCDP settings are in
+`metadata["model_config"]`.
 
 `charge_density()` is a backwards-compatible alias.
 
@@ -314,6 +330,8 @@ Returned object:
 
 `vpmdk.compat.vasp.write_chgcar(path, atoms, density, spin_density=None)` writes a VASP-like
 volumetric file using ASE's `VaspChargeDensity`.
+Writing CHGCAR reports the integrated electron count and warns if it is
+non-finite or non-positive.
 
 Constraints:
 

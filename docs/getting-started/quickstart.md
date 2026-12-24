@@ -94,6 +94,10 @@ MDALGO = 3
 LANGEVIN_GAMMA = 1.0
 ```
 
+This example uses a Langevin thermostat. Omitting `MDALGO` and `SMASS`
+selects NVE. For single-variable Nosé–Hoover dynamics, use `MDALGO=2` and
+`SMASS=0`.
+
 `BCAR`
 
 ```text
@@ -150,13 +154,20 @@ backend = vpmdk.BackendConfig(mlp="CHGNET", device="cpu")
 
 sp = vpmdk.single_point(atoms, backend)
 relaxed = vpmdk.relax(atoms, backend, steps=100, fmax=0.02)
-traj = vpmdk.md(
+md_result = vpmdk.md(
     atoms,
     vpmdk.BackendConfig(mlp="MACE", model="/path/to/model"),
     steps=20,
     temperature=300,
+    thermostat="langevin",
 )
 ```
+
+Omitting `thermostat` selects NVE, where `temperature` sets only newly
+initialized velocities.
+The 20-step example shows how to call the API, and a run from a relaxed
+structure can stay below the target temperature until it has equilibrated over
+several inverse friction times (1 ps each at the default Langevin friction).
 
 See [Python API](../user-guide/python-api.md) for the side-effect model and
 compatibility options.

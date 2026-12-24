@@ -1,5 +1,140 @@
 # Changelog
 
+## Unreleased
+
+### Eqnorm checkpoints
+
+- Local Eqnorm checkpoints use a private temporary cache. VPMDK v0.3.0
+  through v0.6.1 could overwrite a user's weights or leave the official
+  cache pointing to local weights when parallel runs shared a home
+  directory. Check `ls -la ~/.cache/eqnorm` for symlinks or files containing
+  `.vpmdk-backup-`. Compare local checkpoints with their backups and
+  download the official weights again if the cache was affected.
+
+### Molecular dynamics
+
+- INCAR `SMASS` now follows VASP for fixed-cell MD, including the default
+  `-3`. In VPMDK v0.2.0 through v0.6.1, with `MDALGO` omitted or zero,
+  `SMASS=0` ran NVE (all `SP` and `SK` entries in OSZICAR were zero)
+  and negative values selected Langevin dynamics. Positive `SMASS` was
+  interpreted as a damping time in fs. An explicit `MDALGO=2` with omitted
+  `SMASS` used a thermostat. NVE with a different `TEEND` rescaled velocities.
+  Compare the original INCAR, MD algorithm, and the OSZICAR temperature and
+  thermostat energies when reviewing those trajectories.
+- Langevin no longer fixes the center of mass. In v0.2.0 through v0.6.1,
+  the previous setting could overheat a light minority species in mixed-mass
+  systems. Check kinetic temperatures per element in saved velocities.
+- Andersen allows center-of-mass motion with fixed atoms. In v0.2.0 through
+  v0.6.1, runs with fixed atoms could sample below `TEBEG`. Compare the
+  kinetic temperature of the mobile atoms with the input target.
+
+### Model checkpoints and phonons
+
+- ORB now selects the architecture from a recognized checkpoint filename
+  when `ORB_MODEL` is omitted. An unrecognized filename requires `ORB_MODEL`.
+  An explicit `ORB_MODEL` that conflicts with a recognized filename produces a
+  warning. In v0.2.0 through v0.6.1, an `-inf-` checkpoint in BCAR with no
+  `ORB_MODEL` could run with the default `-20-` architecture and return
+  different energies, forces, or stresses.
+  A resident request that repeats the same `MODEL` can inherit its `ORB_MODEL`.
+- The phonopy supercell example uses the `-inf-` ORB checkpoint. Its 120-neighbor
+  limit within 6 Å avoids the 20-neighbor truncation that produced imaginary
+  Si frequencies in the previous example. Check the checkpoint name and
+  `ORB_MODEL` when reviewing results from the previous recipe.
+- Local AlphaNet `.ckpt` files missing learned parameters are rejected.
+  Fixed buffers such as the ZBL constants are initialized by the calculator.
+  Since v0.3.0, training checkpoints with a top-level Lightning `state_dict`
+  or partial weights could yield successful calculations with uninitialized
+  parameters. Check the original checkpoint's keys and convert Lightning
+  checkpoints with `alphanet.state_dict` before use.
+- Resident servers record local `MODEL` file sizes and modification times
+  before loading the model. Since v0.5.0, replacing weights at the same path
+  could return results from the original weights even when a request explicitly
+  named that path. After a change, an explicit `MODEL` request exits with code
+  5. Requests that inherit the resident model warn and use the loaded weights.
+
+### Input parsing and constraints
+
+- INCAR accepts a UTF-8 BOM, strips comments before parsing and uses the first
+  nonempty assignment to each tag. Assignments must start a line or follow a
+  semicolon. Through v0.6.1, duplicate values used the last
+  assignment, and pymatgen 2025.x could misread `!` comments or lose the first
+  tag after a BOM. Check the original INCAR and the echoed settings in old runs.
+- BCAR reports known tags without `=` as input errors and warns about other
+  malformed lines. Through v0.6.1 these lines could be ignored silently. Check
+  the original BCAR and the backend actually selected. Output flags now accept
+  VASP boolean spellings and reject unrecognized values.
+- Unsupported non-negative `IBRION` values with `NSW>0` are input errors, also
+  in NEB. With numbered NEB images, this also covers `IBRION=5`–`8`.
+  Older releases through v0.6.1 could minimize structures for such inputs
+  as `IBRION=40` or optimize a band in place of computing force constants.
+  Check `IBRION` and the recorded optimization steps.
+- Selective dynamics uses lattice directions during CLI and server relaxation,
+  MD and NEB. From v0.2.0 through v0.6.1, partial flags on oblique cells could
+  constrain different directions. Compare the fixed fractional components in
+  POSCAR and CONTCAR. Andersen now rejects constraints that mix Cartesian
+  components. Finite differences keep the Cartesian convention.
+
+### Ionic outputs
+
+- OUTCAR and `vasprun.xml` record raw model forces on fixed atoms and axes.
+  From v0.2.2 through v0.6.1, constraints could zero these components outside
+  force-constant runs. Compare the force rows against the selective-dynamics
+  flags, which `vasprun.xml` now includes.
+- `vasprun.xml` and the MD `XDATCAR` are cleared at calculation start, and
+  CONTCAR is written.
+  Relaxation, MD and NEB optimization update the restart structure each step.
+  From v0.2.2 through v0.6.1, interrupted calculations could leave both files
+  from an earlier run. Compare old artifacts with the current OUTCAR and
+  check their modification times before restarting.
+- Moving NEB images report optimizer forces in `FORCES: max atom, RMS`.
+  From v0.4.1 through v0.6.1, the summary could exceed the threshold on a
+  converged band. Check the final image summaries and optimizer's stop reason.
+  `CHAIN-FORCE` and `CHAIN + TOTAL` now account for projection and springs.
+  From v0.2.2 through v0.6.1, the chain table used the opposite sign and lacked
+  springs. Check older force tables by comparing the chain and total vectors.
+- Parent `vasprun.xml` for optimized NEB encodes the actual band convergence
+  for pymatgen, keeping the requested `NSW` in `<incar>`. Earlier releases
+  through v0.6.1 used the image count as the ionic step count. Check the
+  optimizer's stop reason for older bands.
+- OUTCAR marks a converged relaxation with VASP's accuracy line. Through
+  v0.6.1, ASE's Vasp reader could report an otherwise converged run as
+  unconverged. Check the last ionic step against the requested criterion.
+
+### Python API and resident server
+
+- `single_point()`, `relax()`, and `md()` return an `Atoms` snapshot with
+  the shared calculator. From v0.4.0 through v0.6.1, retaining
+  `result.atoms` across later runs could leave its structure out of sync
+  with the stored energy and forces. Check whether later calls reused or
+  moved the original input.
+- `md()` now keeps supplied nonzero velocities by default. Scripts that
+  split MD into multiple calls continue with the previous velocities. In
+  v0.4.0 through v0.6.1, each call reinitialized them. Pass
+  `initialize_velocities=True` to reproduce that behavior.
+  Use `MDConfig.initialize_velocities` in place of the former
+  `VaspMDConfig.use_initial_velocities` setting.
+- A resident server drains accepted jobs and exits when it confirms that its
+  socket was removed or replaced. In v0.5.0 through v0.6.1, a daemon could
+  still hold its model after logout even though its socket was gone. Check
+  the server's process and log if the default endpoint is missing.
+
+### Charge density
+
+- DeepCDP requires the checkpoint's density unit and SOAP sigma in BCAR, API
+  arguments, or metadata. From v0.4.0 through v0.6.1, a missing sigma used
+  0.5 and CHGCAR from a checkpoint trained in electrons per cubic bohr was
+  too small by a factor of about 6.748. Check the training settings and the
+  input used to generate older files. If the settings matched and the
+  checkpoint used `e/bohr3`, multiply the density grid values by 6.748.
+  The isosurface shape is preserved when its threshold is scaled by the same
+  factor. VPMDK reports the SOAP configuration and model unit for DeepCDP
+  and the integrated electron count for CHGCAR.
+- ChargE3Net folds coordinates into the cell along periodic directions
+  before inference. From v0.4.0 through v0.6.1, atoms outside the periodic
+  cell could contribute incomplete density. Check the fractional coordinates
+  of the structure used for the older prediction.
+
 ## 0.6.1 (2026-12-08)
 
 ### Calculations and backends

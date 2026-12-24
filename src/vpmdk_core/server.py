@@ -1297,6 +1297,7 @@ _TRANSIENT_ACCEPT_ERRNOS = frozenset(
 # spin the CPU while connections drain (accept() would otherwise return the same
 # error immediately).
 _ACCEPT_RETRY_BACKOFF_S = 0.1
+_SOCKET_CHECK_INTERVAL = 3.0
 
 # Alias canonical tags whose builders resolve ``get(primary) or get(secondary)``
 # and then feed the result into a STRICT coercer/validator that raises on a blank
@@ -1522,7 +1523,10 @@ def _normalize_path_or_name(value: str, base_dir: str) -> str:
     return os.path.realpath(candidate) if looks_like_path else text
 
 
-def _canonical_model_configuration(mlp: str, value: Any, base_dir: str) -> dict[str, str]:
+def _canonical_model_configuration(
+    mlp: str, value: Any, base_dir: str, *, orb_model: str | None = None,
+    resident_orb: tuple[str, str] | None = None,
+) -> dict[str, str]:
     """Resolve MODEL once, including config files that determine its behavior."""
     root = _root()
     reference = root._resolve_backend_model_reference(
@@ -1531,6 +1535,12 @@ def _canonical_model_configuration(mlp: str, value: Any, base_dir: str) -> dict[
     if reference.value is None:  # pragma: no cover - explicit MODEL is nonempty
         raise ValueError(f"{mlp} MODEL did not resolve to a model identity.")
     configuration = {"MODEL": str(reference.identity or reference.value)}
+    if mlp == "ORB":
+        from .backends.misc import _resolve_orb_model_name
+
+        if not orb_model and resident_orb and configuration["MODEL"] == resident_orb[0]:
+            orb_model = resident_orb[1]
+        configuration["ORB_MODEL"] = _resolve_orb_model_name(orb_model, reference)
     if mlp == "HYFF" and reference.kind is root.ModelReferenceKind.LOCAL_PATH:
         # HyFF reads the JSON beside the supplied path, even for symlinked weights.
         configuration["MODEL"] = str(reference.value)
@@ -1642,6 +1652,7 @@ def _canonical_configuration(
     mlp: str,
     device: str | None = None,
     tolerant: bool = False,
+    resident_orb: tuple[str, str] | None = None,
 ) -> dict[str, Any]:
     """Return explicit tags and inferred model companions under effective names.
 
@@ -1655,6 +1666,7 @@ def _canonical_configuration(
     """
 
     normalized = {str(key).upper(): value for key, value in tags.items()}
+    orb_model = str(normalized.get("ORB_MODEL") or "").strip() or None
 
     def _normalize_or_drop(tag: str, value: Any) -> Any:
         # Returns _OMIT_TAG when the value cannot be canonicalized and we are in
@@ -1726,7 +1738,11 @@ def _canonical_configuration(
                 # (a non-final operand) is still skipped above and defaults.
                 continue
             if canonical_tag == "MODEL":
-                configuration.update(_canonical_model_configuration(mlp, value, base_dir))
+                configuration.update(
+                    _canonical_model_configuration(
+                        mlp, value, base_dir, orb_model=orb_model, resident_orb=resident_orb,
+                    )
+                )
             else:
                 normalized_value = _normalize_or_drop(canonical_tag, value)
                 # _OMIT_TAG => the builder ignores this value (use its default),
@@ -1775,7 +1791,9 @@ def _canonical_configuration(
             continue
         if tag == "MODEL":
             configuration.update(
-                _canonical_model_configuration(mlp, normalized[tag], base_dir)
+                _canonical_model_configuration(
+                    mlp, normalized[tag], base_dir, orb_model=orb_model, resident_orb=resident_orb,
+                )
             )
             continue
         normalized_value = _normalize_or_drop(tag, normalized[tag])
@@ -2105,7 +2123,8 @@ def _infer_request_type_map(request_base_dir: str) -> tuple[str, ...] | None:
         # calculation never uses. Infer from the structures the run actually
         # evaluates.
         image_dirs = []
-        if root._is_neb_like_incar(root._load_incar(os.path.join(request_base_dir, "INCAR"))):
+        incar = root._load_incar(os.path.join(request_base_dir, "INCAR"), warn=False)
+        if root._is_neb_like_incar(incar):
             image_dirs = root._discover_neb_image_directories(request_base_dir)
         if image_dirs:
             maps = set()
@@ -2271,11 +2290,15 @@ def validate_request_backend(
                 # backends are meaningless anyway; the MLP is the difference to fix.
                 raise BackendConfigurationMismatch(differences)
 
+        resident_orb = None
+        if resident_mlp_identity == "ORB" and resident_config.get("MODEL") and resident_config.get("ORB_MODEL"):
+            resident_orb = (resident_config["MODEL"], resident_config["ORB_MODEL"])
         requested_config = _canonical_configuration(
             _strip_foreign_backend_tags(normalized, resident_mlp_identity),
             base_dir=request_base_dir,
             mlp=resident_mlp,
             device=str(resident.get("device", "")),
+            resident_orb=resident_orb,
         )
     except (FileNotFoundError, ValueError) as exc:
         # Request-side backend selectors are part of resident compatibility,
@@ -2921,6 +2944,40 @@ class _RunJob:
     umask: "int | None" = None
 
 
+_ModelSignature = tuple[int, int] | tuple[tuple[str, int, int], ...]
+
+
+def _local_model_signature(path: str) -> _ModelSignature | None:
+    """Read checkpoint metadata without reading weights or descending into directories."""
+    metadata = os.stat(path)
+    if stat.S_ISREG(metadata.st_mode):
+        return (metadata.st_size, metadata.st_mtime_ns)
+    if not stat.S_ISDIR(metadata.st_mode):
+        return None
+    files = []
+    with os.scandir(path) as entries:
+        for entry in entries:
+            try:
+                metadata = entry.stat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(metadata.st_mode):
+                files.append((entry.name, metadata.st_size, metadata.st_mtime_ns))
+    return tuple(sorted(files))
+
+
+@dataclass(frozen=True)
+class _LocalModelSnapshot:
+    path: str
+    signature: _ModelSignature
+
+    def changed(self) -> bool:
+        try:
+            return _local_model_signature(self.path) != self.signature
+        except OSError:
+            return True
+
+
 class VPMDKServer:
     """One-process, one-calculator Unix-domain socket server."""
 
@@ -2931,6 +2988,7 @@ class VPMDKServer:
         backend_tags: Mapping[str, Any],
         *,
         backend_base_dir: str,
+        model_snapshot: _LocalModelSnapshot | None = None,
         idle_timeout: float = 0.0,
         heartbeat_interval: float = HEARTBEAT_INTERVAL,
         pidfile: str | None = None,
@@ -2946,6 +3004,7 @@ class VPMDKServer:
         mlp = _validate_resident_backend_tags(backend_tags)
         self.socket_path = os.path.abspath(socket_path)
         self.calculator = calculator
+        self._model_snapshot = model_snapshot
         effective_backend_tags = dict(backend_tags)
         # A present-but-BLANK `DEVICE=` counts as absent here. It names no device
         # (a template's unset ${VPMDK_DEVICE}), and the builders resolve it to the
@@ -3057,6 +3116,7 @@ class VPMDKServer:
         self._last_activity = self._started_at
         self._listener: socket.socket | None = None
         self._socket_inode: int | None = None
+        self._socket_device: int | None = None
         self._pidfile_written = False
         self._worker: threading.Thread | None = None
         self._previous_signal_handlers: dict[int, Any] = {}
@@ -3281,7 +3341,9 @@ class VPMDKServer:
                 listener.bind(self.socket_path)
             finally:
                 os.umask(previous_umask)
-            self._socket_inode = os.stat(self.socket_path).st_ino
+            metadata = os.lstat(self.socket_path)
+            self._socket_inode = metadata.st_ino
+            self._socket_device = metadata.st_dev
             os.chmod(self.socket_path, 0o600)
             listener.listen(128)
             listener.settimeout(0.2)
@@ -3724,6 +3786,13 @@ class VPMDKServer:
                     request_tags,
                     request_base_dir=job.workdir,
                 )
+                model_changed = self._model_snapshot is not None and self._model_snapshot.changed()
+                if model_changed and str(request_tags.get("MODEL") or "").strip():
+                    raise BackendConfigurationMismatch([
+                        "The local MODEL files changed after startup. Restart the server to load the current weights."
+                    ])
+                if model_changed:
+                    print("Warning: the local MODEL files changed after startup. Using the weights loaded at startup.")
                 device_warning = _grace_ignored_device_request_warning(
                     self.backend, request_tags
                 )
@@ -4136,6 +4205,22 @@ class VPMDKServer:
                 self._worker_abandoned = True
                 return
 
+    def _is_bound_socket(self, metadata) -> bool:
+        return (
+            stat.S_ISSOCK(metadata.st_mode)
+            and metadata.st_ino == self._socket_inode
+            and metadata.st_dev == self._socket_device
+        )
+
+    def _socket_loss_reason(self) -> str | None:
+        try:
+            metadata = os.lstat(self.socket_path)
+        except (FileNotFoundError, NotADirectoryError):
+            return "removed"
+        except OSError:
+            return None
+        return None if self._is_bound_socket(metadata) else "replaced"
+
     def _cleanup(self) -> None:
         self._close_listener()
         # Remove the owned pidfile BEFORE unlinking the socket: a positive-timeout
@@ -4147,11 +4232,7 @@ class VPMDKServer:
         if self.pidfile and self._pidfile_written:
             _remove_owned_pidfile(self.pidfile, self.socket_path, os.getpid())
         try:
-            if (
-                self._socket_inode is not None
-                and os.path.lexists(self.socket_path)
-                and os.stat(self.socket_path).st_ino == self._socket_inode
-            ):
+            if self._socket_inode is not None and self._is_bound_socket(os.lstat(self.socket_path)):
                 os.unlink(self.socket_path)
         except OSError:
             pass
@@ -4193,7 +4274,20 @@ class VPMDKServer:
             if ready_callback is not None:
                 ready_callback()
 
+            consecutive_socket_losses = 0
+            next_socket_check = time.monotonic() + _SOCKET_CHECK_INTERVAL
             while not self._should_exit():
+                now = time.monotonic()
+                if not self._stop_requested.is_set() and now >= next_socket_check:
+                    next_socket_check = now + _SOCKET_CHECK_INTERVAL
+                    reason = self._socket_loss_reason()
+                    consecutive_socket_losses = consecutive_socket_losses + 1 if reason else 0
+                    if consecutive_socket_losses >= 2:
+                        self.logger.warning(
+                            "Server socket was %s at %s. Finishing accepted jobs before shutdown.",
+                            reason, self.socket_path,
+                        )
+                        self.request_stop()
                 try:
                     assert self._listener is not None
                     connection, _ = self._listener.accept()
@@ -4333,9 +4427,15 @@ def _load_backend_for_server(workdir: str, bcar_path: str | None):
     # structure. A resident calculator cannot safely reuse such an inferred
     # ordering for unrelated requests, so server mode requires the explicit
     # map above and deliberately withholds the startup structure.
+    model_snapshot = None
+    if model_reference.kind is root.ModelReferenceKind.LOCAL_PATH:
+        path = str(model_reference.value)
+        signature = _local_model_signature(path)
+        if signature is not None:
+            model_snapshot = _LocalModelSnapshot(path, signature)
     with root._working_directory(base_dir):
         calculator = root._build_calculator_from_tags(tags, structure=structure)
-    return calculator, tags, base_dir
+    return calculator, tags, base_dir, model_snapshot
 
 
 # select.select() raises OverflowError past the platform time_t range (~9.2e9 s
@@ -5002,12 +5102,13 @@ def _serve_cli_inner(args) -> int:
         # process's pid in the record and rewrites it in place.
         _write_pidfile(pidfile_path(socket_path), socket_path)
         pidfile_reserved = True
-        calculator, tags, base_dir = _load_backend_for_server(args.dir, args.bcar)
+        calculator, tags, base_dir, model_snapshot = _load_backend_for_server(args.dir, args.bcar)
         server = VPMDKServer(
             socket_path,
             calculator,
             tags,
             backend_base_dir=base_dir,
+            model_snapshot=model_snapshot,
             idle_timeout=args.idle_timeout,
             # The pidfile is written for FOREGROUND serves too: it is the only
             # liveness evidence that survives a force-stop drain (listener

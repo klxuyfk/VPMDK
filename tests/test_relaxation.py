@@ -106,10 +106,10 @@ def test_estimate_neb_chain_approximation_uses_neighbor_displacements():
     assert pytest.approx(approx.tangential_force, rel=1e-12) == 4.242640687119286
     assert np.allclose(
         approx.chain_force_vectors,
-        np.array([[3.0, 0.0, 0.0], [3.0, 0.0, 0.0]], dtype=float),
+        np.array([[-3.0, 0.0, 0.0], [-3.0, 0.0, 0.0]], dtype=float),
         atol=1e-12,
     )
-    assert np.allclose(approx.chain_plus_total, np.array([12.0, 0.0, 0.0], dtype=float), atol=1e-12)
+    assert np.allclose(approx.chain_plus_total, [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], atol=1e-12)
 
 
 def test_estimate_neb_chain_approximation_uses_minimum_image_tangent():
@@ -235,7 +235,7 @@ def test_relaxation_neb_chain_block_uses_neighbor_approximation(tmp_path: Path, 
     match = re.search(r"tangential force \(eV/A\)\s+([-+0-9.]+)", outcar)
     assert match is not None
     assert abs(float(match.group(1))) > 1.0e-6
-    assert " 4.00000" in outcar
+    assert "      0.00000      0.00000      0.00000" in outcar
 
 
 def test_relaxation_oszicar_pseudo_scf_is_off_by_default(tmp_path: Path, load_atoms):

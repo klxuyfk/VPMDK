@@ -4,9 +4,45 @@ from __future__ import annotations
 
 import os
 from contextlib import contextmanager
+from typing import Any, Iterable
 
 import numpy as np
-from typing import Any, Iterable
+from ase import Atoms
+from ase.constraints import FixCartesian, FixScaled
+
+
+class _LatticeDirectionConstraint(FixScaled):
+    """Constrain position, force and momentum to the free lattice directions."""
+
+    def projector(self, cell) -> np.ndarray:
+        basis = np.asarray(cell)[~self.mask].T
+        orthonormal, _ = np.linalg.qr(basis, mode="reduced")
+        return orthonormal @ orthonormal.T
+
+    def adjust_positions(self, atoms, newpositions) -> None:
+        current = atoms.positions[self.index]
+        newpositions[self.index] = current + (newpositions[self.index] - current) @ self.projector(atoms.cell)
+
+    def adjust_forces(self, atoms, forces) -> None:
+        forces[self.index] = forces[self.index] @ self.projector(atoms.cell)
+
+
+def _apply_selective_dynamics_directions(atoms, *, andersen: bool = False) -> None:
+    """Translate the partial flags produced by the POSCAR-to-ASE adaptor."""
+
+    constraints = []
+    for item in atoms.constraints:
+        if isinstance(item, FixCartesian):
+            item = _LatticeDirectionConstraint(item.get_indices(), mask=item.mask)
+            if andersen:
+                projector = item.projector(atoms.cell)
+                if not np.allclose(projector, np.diag(projector.diagonal()), rtol=0, atol=1e-10):
+                    raise ValueError(
+                        "MDALGO=1 (Andersen) cannot use selective dynamics along non-Cartesian directions. "
+                        "Use MDALGO=0 or 2 with SMASS=0, MDALGO=3, or MDALGO=5."
+                    )
+        constraints.append(item)
+    atoms.set_constraint(constraints)
 
 
 def _resolve_calculator(calculator):
@@ -29,6 +65,15 @@ def _calculator_candidates(calculator: Any) -> list[Any]:
     if resolved is not None and resolved is not calculator:
         candidates.append(resolved)
     return candidates
+
+
+def _degrees_of_freedom_or_none(atoms: Atoms) -> int | None:
+    """Return None when an ASE constraint cannot count the freedoms it removes."""
+
+    try:
+        return atoms.get_number_of_degrees_of_freedom()
+    except NotImplementedError:
+        return None
 
 
 def _nose_hoover_chain_degrees_of_freedom(thermostat: Any) -> float:

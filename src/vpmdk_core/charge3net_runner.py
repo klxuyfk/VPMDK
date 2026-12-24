@@ -555,6 +555,11 @@ def main() -> int:
     grid_shape = tuple(int(value) for value in np.asarray(payload["grid_shape"], dtype=np.int64))
 
     atoms = Atoms(numbers=numbers, positions=positions, cell=cell, pbc=pbc)
+    scaled = atoms.get_scaled_positions(wrap=False)
+    periodic = scaled[:, pbc]
+    if np.any((periodic < 0.0) | (periodic >= 1.0)):
+        scaled[:, pbc] %= 1.0
+        atoms.set_scaled_positions(scaled)
     device = torch.device(_resolve_device_argument(args.device, torch))
     checkpoint = _torch_load_checkpoint(torch, args.model_path, map_location=device)
     model_config = _resolve_model_config(

@@ -63,6 +63,7 @@ SUPPORTED_INCAR_TAGS = {
     "SYMPREC",
     "MDALGO",
     "SMASS",
+    "NBLOCK",
     "ANDERSEN_PROB",
     "LANGEVIN_GAMMA",
     "CSVR_PERIOD",
@@ -132,6 +133,7 @@ _INTEGER_SEMANTIC_INCAR_TAGS = frozenset(
         "NFREE",
         "MDALGO",
         "NHC_NCHAINS",
+        "NBLOCK",
         "IMAGES",
         "ICHAIN",
         "IOPT",
@@ -205,7 +207,8 @@ _SCALAR_NUMERIC_INCAR_TAGS = frozenset(
 # by moving the '=' to the next line. Only the VALUE-side whitespace stays
 # narrowed to [ \t] for the line-scoped reason above.
 _INCAR_ASSIGNMENT_RE = re.compile(
-    r"(?P<key>\w+)\s*=[ \t]*(?:\"(?P<qval>[^\"\n]*)\"|(?P<val>[^#!;\n]*))"
+    r"(?:^|(?<=;))[ \t]*(?P<key>\w+)\s*=[ \t]*(?:\"(?P<qval>[^\"\n]*)\"|(?P<val>[^#!;\n]*))",
+    re.MULTILINE,
 )
 # A second assignment on the SAME line without a ';' separator is a third
 # door to the silent-tag-deletion outcome (after blank values and unbalanced
@@ -225,11 +228,67 @@ _EMBEDDED_DETECTABLE_INCAR_TAGS = frozenset(
     | {"EDIFF", "PREC", "ENCUT"}
 )
 
-_INCAR_LINE_CONTINUATION_RE = re.compile(r"\\\s*\n")
+_INCAR_LINE_CONTINUATION_RE = re.compile(r"\\[ \t]*\n")
+
+
+def _read_normalized_incar(path: str) -> str:
+    with open(path, encoding="utf-8-sig", errors="surrogateescape") as handle:
+        text = handle.read()
+    text = "\n".join(
+        line.split("#", 1)[0].split("!", 1)[0].rstrip() for line in text.splitlines()
+    )
+    return _INCAR_LINE_CONTINUATION_RE.sub(" ", text)
+
+
+def _first_incar_values(text: str, *, warn: bool = True) -> str:
+    """Discard later assignments before handing the input to pymatgen."""
+    def raw_value(match: re.Match) -> str:
+        quoted = match.group("qval")
+        return (quoted if quoted is not None else match.group("val") or "").strip()
+
+    def valid_gap(gap: str) -> str:
+        parts = re.split(r"([;\n])", gap)
+        for index, part in enumerate(parts):
+            if "=" in part:
+                if warn:
+                    invalid_text = part.strip(" \t")
+                    print(f"Warning: ignoring text before an INCAR assignment: {ascii(invalid_text)}.")
+                parts[index] = ""
+        return "".join(parts)
+
+    matches = list(_INCAR_ASSIGNMENT_RE.finditer(text))
+    first_nonempty = {}
+    for match in matches:
+        value = raw_value(match)
+        if value:
+            first_nonempty.setdefault(match.group("key").upper(), value)
+    seen: dict[str, str] = {}
+    warned_empty: set[str] = set()
+    kept: list[str] = []
+    start = 0
+    for match in matches:
+        kept.append(valid_gap(text[start:match.start()]))
+        start = match.end()
+        key = match.group("key").upper()
+        display_key = key if key.isascii() else ascii(key)
+        value = raw_value(match)
+        if not value and key in first_nonempty:
+            if warn and key not in seen and key not in warned_empty:
+                print(f"Warning: ignoring empty INCAR tag {display_key}. Using {ascii(first_nonempty[key])}.")
+                warned_empty.add(key)
+            continue
+        if key not in seen:
+            seen[key] = value
+            kept.append(match.group())
+            continue
+        if warn and seen[key] != value:
+            print(f"Warning: duplicate INCAR tag {display_key}. Using {ascii(seen[key])}, ignoring {ascii(value)}.")
+    kept.append(valid_gap(text[start:]))
+    return "".join(kept)
 
 
 def _raw_incar_assignment_list(
-    path: str, *, continuation_values: bool = False
+    path: str, *, continuation_values: bool = False, text: str | None = None,
 ) -> list[tuple[str, str]]:
     """Return ``(KEY, raw text)`` assignments in file order, one line at a time.
 
@@ -250,12 +309,8 @@ def _raw_incar_assignment_list(
     the parser disagreement detectable at all.
     """
 
-    with open(path, encoding="utf-8-sig", errors="surrogateescape") as handle:
-        text = handle.read()
-    text = "\n".join(
-        line.split("#", 1)[0].split("!", 1)[0].rstrip() for line in text.splitlines()
-    )
-    text = _INCAR_LINE_CONTINUATION_RE.sub(" ", text)
+    if text is None:
+        text = _first_incar_values(_read_normalized_incar(path), warn=False)
     assignments: list[tuple[str, str]] = []
     for match in _INCAR_ASSIGNMENT_RE.finditer(text):
         quoted = match.group("qval")
@@ -303,16 +358,16 @@ def _raw_incar_assignment_list(
 
 
 def _raw_incar_assignments(
-    path: str, *, continuation_values: bool = False
+    path: str, *, continuation_values: bool = False, text: str | None = None,
 ) -> Dict[str, str]:
-    """Return raw INCAR text values keyed as pymatgen keys them (last wins)."""
+    """Return the first raw value for each INCAR tag."""
 
-    return dict(
-        _raw_incar_assignment_list(path, continuation_values=continuation_values)
-    )
+    return dict(_raw_incar_assignment_list(
+        path, continuation_values=continuation_values, text=text,
+    ))
 
 
-def _reject_swallowed_incar_tags(incar, path: str) -> None:
+def _reject_swallowed_incar_tags(incar, path: str, *, text: str | None = None) -> None:
     """Reject an INCAR whose tag the parser never read at all.
 
     ``Incar.from_str`` matches ``(?P<key>\\w+)\\s*=\\s*(?P<val>[^#!;\\n]*)`` and
@@ -378,7 +433,7 @@ def _reject_swallowed_incar_tags(incar, path: str) -> None:
                 f"tags are silently lost. Balance the quotes on the {key} line."
             )
     try:
-        assignments = _raw_incar_assignment_list(path)
+        assignments = _raw_incar_assignment_list(path, text=text)
     except OSError:
         return
     try:
@@ -474,7 +529,7 @@ def _reject_swallowed_incar_tags(incar, path: str) -> None:
         )
 
 
-def _reject_truncated_integer_tags(incar, path: str) -> None:
+def _reject_truncated_integer_tags(incar, path: str, *, text: str | None = None) -> None:
     """Reject an INCAR value that the parser silently read as a different number.
 
     Two distinct manglings, both silent:
@@ -494,11 +549,19 @@ def _reject_truncated_integer_tags(incar, path: str) -> None:
     """
 
     try:
-        raw_tags = _raw_incar_assignments(path, continuation_values=True)
+        raw_tags = _raw_incar_assignments(path, continuation_values=True, text=text)
     except OSError:
         return
 
     for key, raw_value in raw_tags.items():
+        if key == "NBLOCK" and (
+            incar.get("IBRION") != 0 or incar.get("MDALGO", 0) != 0 or incar.get("SMASS") != -1
+        ):
+            continue
+        if incar.get("IBRION") == 0:
+            mdalgo = incar.get("MDALGO", 0)
+            if key in {"NHC_PERIOD", "NHC_NCHAINS"} and mdalgo != 4:
+                continue
         tokens = raw_value.split()
         if not tokens:
             continue
@@ -614,7 +677,7 @@ def _reject_truncated_integer_tags(incar, path: str) -> None:
             )
 
 
-def _repair_mistyped_real_tags(incar, path: str) -> None:
+def _repair_mistyped_real_tags(incar, path: str, *, text: str | None = None) -> None:
     """Restore the true float value of REAL tags pymatgen int-types.
 
     pymatgen's generic ``proc_val`` int-types SPRING, so ``SPRING = -5.5``
@@ -628,7 +691,7 @@ def _repair_mistyped_real_tags(incar, path: str) -> None:
     if not hasattr(incar, "get"):
         return
     try:
-        raw_tags = _raw_incar_assignments(path, continuation_values=True)
+        raw_tags = _raw_incar_assignments(path, continuation_values=True, text=text)
     except OSError:
         return
     for key in _REAL_TAGS_PYMATGEN_INT_TYPES:
@@ -758,10 +821,10 @@ def _repeat_token_expansion(token: str) -> float:
     return max(expansion, 1.0)
 
 
-def _reject_huge_repeat_counts(path: str) -> None:
+def _reject_huge_repeat_counts(path: str, *, text: str | None = None) -> None:
     """Reject an INCAR repeat token that would allocate an absurd list.
 
-    This must run BEFORE ``Incar.from_file``: pymatgen's ``proc_val`` expands
+    This must run BEFORE ``Incar.from_str``: pymatgen's ``proc_val`` expands
     ``MAGMOM = 10000000000*1.0`` into a 1e10-element Python list (~160 GB) at
     parse time, i.e. before any of the guards downstream of the parse could
     see the file -- inside the resident server process, that is an OOM kill
@@ -775,7 +838,7 @@ def _reject_huge_repeat_counts(path: str) -> None:
         # continuation_values: pymatgen's value side crosses the newline, so
         # 'MAGMOM =' followed by the token on its own line is exactly what
         # proc_val will expand -- the raw scan must see it too.
-        assignments = _raw_incar_assignment_list(path, continuation_values=True)
+        assignments = _raw_incar_assignment_list(path, continuation_values=True, text=text)
     except OSError:
         return
     for key, raw_value in assignments:
@@ -812,7 +875,7 @@ def _reject_huge_repeat_counts(path: str) -> None:
             )
 
 
-def _load_incar(path: str):
+def _load_incar(path: str, *, warn: bool = True):
     """Return ``Incar`` contents when available, falling back to ``{}``."""
 
     import sys as _sys_mod
@@ -826,16 +889,17 @@ def _load_incar(path: str):
         import sys as _sys
 
         _sys.modules["vpmdk_core"]._require_regular_input_file(path, "INCAR")
-        _reject_huge_repeat_counts(path)
+        text = _first_incar_values(_read_normalized_incar(path), warn=warn)
+        _reject_huge_repeat_counts(path, text=text)
         try:
-            incar = Incar.from_file(path)
+            incar = Incar.from_str(text)
         except (AttributeError, TypeError, ValueError) as exc:
             # Older pymatgen fails inside its numeric regex conversion for
             # e.g. NSW=not-a-number, without naming the offending input.
             # Diagnose known numeric tags from the original text; preserve
             # other parser errors and never replace a failed parse with defaults.
             for key, value in _raw_incar_assignments(
-                path, continuation_values=True
+                path, continuation_values=True, text=text
             ).items():
                 tokens = value.split()
                 if key not in _SCALAR_NUMERIC_INCAR_TAGS or not tokens:
@@ -849,9 +913,9 @@ def _load_incar(path: str):
                         f"INCAR tag {key} requires a number; got {token!r}."
                     ) from exc
             raise
-        _repair_mistyped_real_tags(incar, path)
-        _reject_swallowed_incar_tags(incar, path)
-        _reject_truncated_integer_tags(incar, path)
+        _repair_mistyped_real_tags(incar, path, text=text)
+        _reject_swallowed_incar_tags(incar, path, text=text)
+        _reject_truncated_integer_tags(incar, path, text=text)
         return incar
     return {}
 
@@ -1023,20 +1087,7 @@ def _parse_optional_float(value, *, key: str):
 
 
 def _normalize_mdalgo(requested: int) -> int:
-    """Map an MD algorithm request to the one VPMDK will actually run.
-
-    _select_md_dynamics tests MDALGO against 1, (2, 4), 3 and 5 and otherwise
-    falls through to plain velocity-Verlet, so ANY other value -- a typo, or one
-    of VASP's constrained-MD algorithms -- silently produced an NVE trajectory
-    while OUTCAR and vasprun.xml still reported the REQUESTED MDALGO, i.e. the
-    run claimed a thermostatted ensemble it never sampled (measured: SP=/SK=
-    identically zero, temperature free-drifting).
-
-    Normalizing here (rather than in the dynamics selector) makes the recorded
-    metadata match the trajectory as well. It warns instead of rejecting,
-    exactly like _normalize_isif: the one-shot compatibility contract keeps inputs that
-    currently complete completing.
-    """
+    """Warn and select plain NVE for unsupported INCAR algorithms."""
 
     if requested in SUPPORTED_MDALGO_VALUES:
         return requested
@@ -1224,22 +1275,27 @@ def _load_incar_settings(incar) -> IncarSettings:
         if "SMASS" in incar
         else None
     )
-    # SMASS feeds tdamp**2 in ASE's Nose-Hoover chain (OverflowError at 1e300)
-    # and, when negative, |SMASS| becomes the Langevin friction -- which
-    # skipped the LANGEVIN_GAMMA bound entirely. Bound it BEFORE the MDALGO
-    # promotion below so both routes are covered.
+    # Bound the thermostat mass before converting to ASE units.
     _reject_absurd_md_magnitude("SMASS", smass)
     mdalgo = int(float(incar.get("MDALGO", 0)))
-    if mdalgo == 0 and smass is not None:
-        if smass < 0:
-            mdalgo = 3
-        elif smass > 0:
-            mdalgo = 2
-    # After the SMASS derivation, not before: an explicit out-of-range MDALGO is
-    # not "MDALGO omitted", so SMASS must not promote it to a thermostat the
-    # warning below says the run will not use.
-    mdalgo = _normalize_mdalgo(mdalgo)
-    thermostat_params = _extract_thermostat_parameters(incar)
+    thermostat_incar = dict(incar)
+    if ibrion == 0 and mdalgo != 4:
+        ignored = [key for key in ("NHC_PERIOD", "NHC_NCHAINS") if key in thermostat_incar]
+        if ignored:
+            print(f"Warning: ignoring {', '.join(ignored)}. These tags apply only to MDALGO=4.")
+            for key in ignored:
+                thermostat_incar.pop(key)
+    thermostat_params = _extract_thermostat_parameters(thermostat_incar)
+    if "NBLOCK" in incar:
+        if ibrion == 0 and mdalgo == 0 and smass == -1:
+            interval = _parse_optional_float(incar["NBLOCK"], key="NBLOCK")
+            if interval is None or not interval.is_integer():
+                raise ValueError("NBLOCK must be an integer for SMASS=-1.")
+            if interval < 1:
+                print("Warning: NBLOCK below 1 is treated as 1 for SMASS=-1.")
+            thermostat_params["NBLOCK"] = max(1, int(interval))
+        else:
+            print("Warning: ignoring NBLOCK. It is used only with MDALGO=0 and SMASS=-1.")
     default_isif = 0 if ibrion == 0 else 2
     requested_isif = int(float(incar.get("ISIF", default_isif)))
     normalized_isif = _normalize_isif(requested_isif)
@@ -1268,29 +1324,32 @@ def _load_incar_settings(incar) -> IncarSettings:
 def _should_write_energy_csv(bcar_tags: Dict[str, str]) -> bool:
     """Return ``True`` when BCAR requests CSV output of ionic energies."""
 
-    value = str(bcar_tags.get("WRITE_ENERGY_CSV", "0")).lower()
-    return value in {"1", "true", "yes", "on"}
+    return _bcar_output_flag(bcar_tags, "WRITE_ENERGY_CSV")
 
 
 def _should_write_lammps_trajectory(bcar_tags: Dict[str, str]) -> bool:
     """Return ``True`` when BCAR requests LAMMPS-style trajectory output."""
 
-    value = str(bcar_tags.get("WRITE_LAMMPS_TRAJ", "0")).lower()
-    return value in {"1", "true", "yes", "on"}
+    return _bcar_output_flag(bcar_tags, "WRITE_LAMMPS_TRAJ")
 
 
 def _should_write_pseudo_scf(bcar_tags: Dict[str, str]) -> bool:
     """Return ``True`` when BCAR requests pseudo electronic-step compatibility output."""
 
-    raw = bcar_tags.get("WRITE_PSEUDO_SCF", bcar_tags.get("WRITE_OSZICAR_PSEUDO_SCF", "0"))
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    key = "WRITE_PSEUDO_SCF" if bcar_tags.get("WRITE_PSEUDO_SCF", "").strip() else "WRITE_OSZICAR_PSEUDO_SCF"
+    return _bcar_output_flag(bcar_tags, key)
 
 
 def _should_write_chgcar(bcar_tags: Dict[str, str]) -> bool:
     """Return ``True`` when BCAR requests CHGCAR output."""
 
-    raw = bcar_tags.get("WRITE_CHGCAR", "0")
-    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+    return _bcar_output_flag(bcar_tags, "WRITE_CHGCAR")
+
+
+def _bcar_output_flag(bcar_tags: Dict[str, str], key: str) -> bool:
+    from ..backend_common import _coerce_bool_tag
+
+    return _coerce_bool_tag(str(bcar_tags.get(key, "")).strip() or "0", key)
 
 
 def _should_write_oszicar_pseudo_scf(bcar_tags: Dict[str, str]) -> bool:

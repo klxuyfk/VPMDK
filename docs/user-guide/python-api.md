@@ -40,6 +40,10 @@ By default, the public execution functions do not create:
 
 This is enforced by the execution layer and is covered by regression tests.
 
+`single_point()`, `relax()`, and `md()` operate on the supplied `Atoms` in
+place. Each `result.atoms` is a snapshot of the structure at return time and
+shares the calculator. Continue a calculation with the original `atoms`.
+
 If you want compatibility files from Python, attach `VaspCompatObserver()` and
 pass an enabled `vpmdk.compat.vasp.VaspCompatConfig`.
 
@@ -184,6 +188,9 @@ result = vpmdk.md(
 )
 ```
 
+Omitting `thermostat` selects NVE, where `temperature` sets the temperature used
+to generate initial velocities.
+
 Public thermostat names are normalized through:
 
 - `nve`
@@ -200,8 +207,12 @@ MD-specific semantics:
 
 - `steps=0` is allowed and returns one non-advanced fallback step
 - zero-step MD does not sample velocities or create an MD driver
-- when `steps > 0` and `temperature <= 0`, non-Nose-Hoover dynamics zero
-  velocities rather than resampling them
+- the default `initialize_velocities=None` preserves nonzero input velocities
+  and reports their kinetic temperature. If all velocities are zero, it
+  samples at `temperature` for a positive temperature and starts at rest for
+  a temperature of zero
+- use `initialize_velocities=True` to reinitialize on every call, as in
+  VPMDK 0.6.1 and earlier. Use `False` to preserve even an all-zero state
 - `nose_hoover` and `nose_hoover_chain` require positive `temperature` and
   `temperature_end` values
 - Nose-Hoover chain keyword arguments include VASP-style `NHC_NCHAINS` and
@@ -262,6 +273,7 @@ result = vpmdk.md(
     calculator=calc,
     steps=5,
     temperature=300,
+    thermostat="langevin",
     observer=observer,
     compatibility=compat,
 )

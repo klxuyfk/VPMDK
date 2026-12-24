@@ -320,8 +320,12 @@ Example:
 
 ```text
 MLP=ORB
-MODEL=/path/to/orb.ckpt
+MODEL=/path/to/orb-v3-conservative-inf-omat-20250404.ckpt
 ```
+
+Keep the distributed checkpoint filename so VPMDK can identify the registered
+architecture. For a renamed checkpoint, set `ORB_MODEL` explicitly. See the
+[ORB reference](../reference/backends.md#orb).
 
 ## HyFF
 

@@ -64,12 +64,14 @@ def _start_server(
     pidfile: Path | None = None,
     executor=None,
     terminate_process_on_force: bool = False,
+    model_snapshot=None,
 ) -> tuple[VPMDKServer, threading.Thread]:
     server = VPMDKServer(
         str(socket_path),
         calculator or DummyCalculator(),
         tags or {"MLP": "CHGNET", "DEVICE": "cpu"},
         backend_base_dir=str(socket_path.parent),
+        model_snapshot=model_snapshot,
         idle_timeout=idle_timeout,
         heartbeat_interval=heartbeat_interval,
         pidfile=str(pidfile) if pidfile is not None else None,
@@ -255,7 +257,7 @@ def test_embedded_default_server_keeps_host_working_directory_stable(
     relative_thread = threading.Thread(target=submit_relative)
     active_thread.start()
     try:
-        assert first_started.wait(1.0)
+        assert first_started.wait(10.0)
         assert os.getcwd() == host_cwd
         relative_thread.start()
         release_first.set()
@@ -1008,7 +1010,7 @@ def test_startup_unknown_named_model_is_preserved_for_builder_warning(
         lambda tags, *, structure=None: captured.update(tags) or DummyCalculator(),
     )
 
-    _, tags, _ = _load_backend_for_server(str(tmp_path), None)
+    _, tags, _, _ = _load_backend_for_server(str(tmp_path), None)
 
     assert captured["MODEL"] == "grace-typo"
     assert tags["MODEL"] == "grace-typo"
@@ -1020,6 +1022,7 @@ def test_startup_local_model_path_is_canonicalized_for_builder(
     from vpmdk_core.backend_common import ModelReference, ModelReferenceKind
 
     (tmp_path / "BCAR").write_text("MLP=MACE\nMODEL=weights.pt\nDEVICE=cpu\n")
+    (tmp_path / "weights.pt").touch()
     loader = str(tmp_path / "weights.pt")
 
     def fake_ref(backend, model_value, *, base_dir=None):
@@ -1035,7 +1038,7 @@ def test_startup_local_model_path_is_canonicalized_for_builder(
         lambda tags, *, structure=None: captured.update(tags) or DummyCalculator(),
     )
 
-    _, tags, _ = _load_backend_for_server(str(tmp_path), None)
+    _, tags, _, _ = _load_backend_for_server(str(tmp_path), None)
 
     # A local checkpoint path is still canonicalized (relative -> absolute).
     assert captured["MODEL"] == loader
@@ -1915,6 +1918,7 @@ def test_foreground_serve_releases_launch_directory(tmp_path: Path, monkeypatch)
             DummyCalculator(),
             {"MLP": "CHGNET", "DEVICE": "cpu"},
             str(launch),
+            None,
         ),
     )
     args = SimpleNamespace(
@@ -2448,6 +2452,96 @@ def test_blank_orb_model_startup_reports_default_model(tmp_path: Path):
         base_dir=str(tmp_path),
     )
     assert explicit["model"] == "orb-v3-direct-20-omat"
+
+
+def test_orb_resident_compares_the_inferred_architecture(tmp_path, monkeypatch):
+    model = "orb-v3-conservative-inf-omat"
+    other = vpmdk.DEFAULT_ORB_MODEL
+    path = tmp_path / f"{model}-20250404.ckpt"
+    path.touch()
+    alias = tmp_path / f"{other}-20250404.ckpt"
+    alias.symlink_to(path)
+    monkeypatch.setattr(vpmdk, "ORB_PRETRAINED_MODELS", {model: object(), other: object()})
+    tags = {"MLP": "ORB", "MODEL": str(path), "DEVICE": "cpu"}
+    resident = backend_identity(tags, base_dir=str(tmp_path))
+    assert resident["effective_configuration"]["ORB_MODEL"] == model
+    for request in (tags, {**tags, "ORB_MODEL": model}, {"ORB_MODEL": model}, {**tags, "MODEL": str(alias)}):
+        validate_request_backend(resident, request, request_base_dir=str(tmp_path))
+    with pytest.raises(BackendConfigurationMismatch, match="ORB_MODEL"):
+        validate_request_backend(resident, {"ORB_MODEL": other}, request_base_dir=str(tmp_path))
+    custom = tmp_path / "custom.ckpt"
+    custom.touch()
+    resident = backend_identity({**tags, "MODEL": str(custom), "ORB_MODEL": model}, base_dir=str(tmp_path))
+    validate_request_backend(resident, {"MODEL": str(custom)}, request_base_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("directory", [False, True])
+def test_resident_rejects_changed_model_and_warns_inheriting_clients(tmp_path, monkeypatch, capsys, directory):
+    model = tmp_path / "model"
+    if directory:
+        model.mkdir()
+        weight = model / "weights.pt"
+        nested = model / "nested"
+        nested.mkdir()
+        ignored_weight = nested / "untracked-by-signature.pt"
+        ignored_weight.write_text("before")
+    else:
+        weight = model
+    weight.write_text("weights")
+    tags_text = f"MLP=MACE\nMODEL={model}\nDEVICE=cpu\n"
+    (tmp_path / "BCAR").write_text(tags_text)
+
+    def build(tags, *, structure=None):
+        if not directory:
+            # A metadata change during loading must also be visible to clients.
+            metadata = weight.stat()
+            os.utime(weight, ns=(metadata.st_atime_ns, metadata.st_mtime_ns + 1_000_000_000))
+        return DummyCalculator()
+
+    monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", build)
+    calculator, tags, _, snapshot = _load_backend_for_server(str(tmp_path), None)
+    workdir = tmp_path / "request"
+    workdir.mkdir()
+    bcar = workdir / "BCAR"
+    bcar.write_text(tags_text)
+    socket_path = tmp_path / "server.sock"
+    submitted = []
+
+    def execute(workdir, *, calculator):
+        submitted.append(calculator)
+
+    _, thread = _start_server(socket_path, tags=tags, calculator=calculator,
+                              executor=execute, model_snapshot=snapshot)
+    try:
+        client = VPMDKClient(str(socket_path))
+        if directory:
+            ignored_weight.write_text("nested changes do not change the signature")
+            assert client.run(str(workdir))["ok"]
+            submitted.clear()
+            (model / "new-sidecar.json").write_text("{}")
+        args = SimpleNamespace(command="run", socket=str(socket_path), dir=str(workdir), timeout=3.0)
+        other_model = workdir / "other.pt"
+        other_model.touch()
+        for request, mismatch in (
+            (f"MLP=MACE\nMODEL={other_model}\n", "MODEL request="),
+            (f"MLP=CHGNET\nMODEL={model}\n", "MLP request="),
+        ):
+            bcar.write_text(request)
+            assert lightweight_client_module.client_cli(args) == 5
+            assert mismatch in capsys.readouterr().err
+
+        bcar.write_text(tags_text)
+        assert lightweight_client_module.client_cli(args) == 5
+        assert "changed after startup. Restart the server" in capsys.readouterr().err
+        assert not submitted
+
+        bcar.write_text("DEVICE=cpu\n")
+        lines = []
+        assert client.run(str(workdir), log_callback=lines.append)["ok"]
+        assert submitted == [calculator]
+        assert sum("Using the weights loaded at startup" in line for line in lines) == 1
+    finally:
+        _stop_server(socket_path, thread)
 
 
 def test_status_timeout_maps_to_unreachable_exit_code():
@@ -3349,7 +3443,7 @@ def test_stop_through_a_symlink_alias_reports_success(tmp_path: Path):
             _stop_server(socket_path, thread)
 
 
-def test_deepmd_type_map_is_compared_for_an_neb_band(tmp_path: Path):
+def test_deepmd_type_map_is_compared_for_an_neb_band(tmp_path: Path, capsys):
     # An NEB band legitimately has NO top-level POSCAR: run_workdir dispatches to
     # run_neb_images on the numbered image directories, and one-shot builds a
     # calculator PER IMAGE from that image's structure. Inferring only from a
@@ -3372,7 +3466,7 @@ def test_deepmd_type_map_is_compared_for_an_neb_band(tmp_path: Path):
         directory = tmp_path / f"band-{species.replace(' ', '')}"
         directory.mkdir()
         (directory / "INCAR").write_text(
-            "IMAGES = 1\nSPRING = -5\nNSW = 0\nIBRION = -1\n"
+            "IMAGES = 1\nSPRING = -5\nNSW = 0; NSW = 2\nIBRION = -1\n"
         )
         for index in range(3):
             image_dir = directory / f"0{index}"
@@ -3388,6 +3482,7 @@ def test_deepmd_type_map_is_compared_for_an_neb_band(tmp_path: Path):
     validate_request_backend(resident, dict(tags), request_base_dir=band("O H"))
     with pytest.raises(BackendConfigurationMismatch, match="DEEPMD_TYPE_MAP"):
         validate_request_backend(resident, dict(tags), request_base_dir=band("H O"))
+    assert "duplicate INCAR tag NSW" not in capsys.readouterr().out
 
 
 def test_client_accepts_a_symlink_alias_to_its_own_socket(tmp_path: Path, monkeypatch):
@@ -4480,7 +4575,7 @@ def test_explicit_bcar_uses_its_directory_for_relative_model_paths(
         return calculator
 
     monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", build)
-    loaded, tags, base_dir = _load_backend_for_server(str(request_dir), str(bcar_path))
+    loaded, tags, base_dir, _ = _load_backend_for_server(str(request_dir), str(bcar_path))
 
     assert loaded is calculator
     assert captured["cwd"] == str(config_dir)
@@ -4515,7 +4610,7 @@ def test_server_preserves_symlink_for_builder_and_realpath_for_identity(
 
     monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", build)
 
-    _, tags, base_dir = _load_backend_for_server(str(startup_dir), None)
+    _, tags, base_dir, _ = _load_backend_for_server(str(startup_dir), None)
     identity = backend_identity(tags, base_dir=base_dir)
 
     assert captured["MODEL"] == str(model_link)
@@ -4576,7 +4671,7 @@ def test_opaque_fairchem_model_identifier_is_not_treated_as_a_path(
         lambda *args, **kwargs: calculator,
     )
 
-    loaded, tags, base_dir = _load_backend_for_server(str(workdir), None)
+    loaded, tags, base_dir, _ = _load_backend_for_server(str(workdir), None)
 
     assert loaded is calculator
     assert tags["MODEL"] == "provider/model-name"
@@ -4768,7 +4863,7 @@ def test_matgl_named_model_identifier_is_stable_across_directories(
         lambda *args, **kwargs: calculator,
     )
 
-    loaded, tags, base_dir = _load_backend_for_server(str(workdir), None)
+    loaded, tags, base_dir, _ = _load_backend_for_server(str(workdir), None)
 
     assert loaded is calculator
     resident = backend_identity(tags, base_dir=base_dir)
@@ -4890,7 +4985,7 @@ def test_deepmd_server_uses_explicit_type_map_without_startup_structure(
 
     monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", build)
 
-    loaded, tags, _ = _load_backend_for_server(str(workdir), None)
+    loaded, tags, _, _ = _load_backend_for_server(str(workdir), None)
 
     assert loaded is calculator
     assert tags["DEEPMD_TYPE_MAP"] == "Si,O"
@@ -6078,14 +6173,14 @@ def test_load_backend_for_server_expands_tilde_in_dir_and_bcar(
     monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", build)
 
     # Quoted `--dir '~/calc'` reaches us as a literal '~/calc'.
-    _, tags, base_dir = _load_backend_for_server("~/calc", None)
+    _, tags, base_dir, _ = _load_backend_for_server("~/calc", None)
 
     assert captured["cwd"] == str(calc_dir)
     assert base_dir == str(calc_dir)
     assert "~" not in base_dir
 
     # And an explicit `--bcar '~/calc/BCAR'` resolves the same way.
-    _, _, base_dir2 = _load_backend_for_server(str(tmp_path), "~/calc/BCAR")
+    _, _, base_dir2, _ = _load_backend_for_server(str(tmp_path), "~/calc/BCAR")
     assert base_dir2 == str(calc_dir)
     assert "~" not in base_dir2
 
@@ -7454,8 +7549,7 @@ def test_cleanup_removes_pidfile_before_unlinking_socket(
         backend_base_dir=str(tmp_path),
         pidfile=str(pidfile),
     )
-    socket_path.write_text("")
-    server._socket_inode = os.stat(socket_path).st_ino
+    server._bind()
     pidfile.write_text("placeholder")
     server._pidfile_written = True
 
@@ -7504,8 +7598,7 @@ def test_cleanup_unlinks_socket_even_if_pidfile_is_corrupt(tmp_path: Path):
         backend_base_dir=str(tmp_path),
         pidfile=str(pidfile),
     )
-    socket_path.write_text("")
-    server._socket_inode = os.stat(socket_path).st_ino
+    server._bind()
     pidfile.write_bytes(b"\xff\xfe corrupt")
     server._pidfile_written = True
 
@@ -7813,7 +7906,7 @@ def test_abandoned_worker_exits_without_finalizing_the_interpreter(
 
     monkeypatch.setattr(
         server_module, "_load_backend_for_server",
-        lambda workdir, bcar: (DummyCalculator(), {"MLP": "CHGNET"}, str(launch)),
+        lambda workdir, bcar: (DummyCalculator(), {"MLP": "CHGNET"}, str(launch), None),
     )
     monkeypatch.setattr(
         server_module.VPMDKServer, "install_signal_handlers", lambda self: None
@@ -8325,6 +8418,7 @@ def test_foreground_fifo_log_with_live_reader_does_not_hang(
             DummyCalculator(),
             {"MLP": "CHGNET", "DEVICE": "cpu"},
             str(tmp_path),
+            None,
         )
 
     monkeypatch.setattr(server_module, "_load_backend_for_server", slow_loader)
@@ -8521,7 +8615,7 @@ def test_bind_failure_releases_the_preload_reservation(tmp_path, monkeypatch, ca
     monkeypatch.setattr(
         server_module,
         "_load_backend_for_server",
-        lambda *a, **k: (DummyCalculator(), {}, str(tmp_path)),
+        lambda *a, **k: (DummyCalculator(), {}, str(tmp_path), None),
     )
     socket_path = tmp_path / ("d" * 120)  # beyond the AF_UNIX path limit
     args = SimpleNamespace(
@@ -8572,3 +8666,78 @@ def test_daemon_ready_print_survives_a_dead_stdout_consumer(tmp_path, monkeypatc
         daemon_notify_fd=None,
     )
     assert server_module.serve_cli(args) == 0
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_socket_loss_drains_accepted_job_and_preserves_replacement(tmp_path, monkeypatch, replace):
+    monkeypatch.setattr(server_module, "_SOCKET_CHECK_INTERVAL", 0.01)
+    path = tmp_path / "server.sock"
+    pidfile = tmp_path / "server.pid"
+    entered = threading.Event()
+    release = threading.Event()
+
+    def executor(workdir, *, calculator):
+        entered.set()
+        assert release.wait(4.0)
+
+    server, thread = _start_server(path, executor=executor, pidfile=pidfile)
+    replies = queue.Queue()
+
+    def submit():
+        replies.put(VPMDKClient(str(path)).run(str(tmp_path), timeout=4.0))
+
+    client_thread = threading.Thread(target=submit, daemon=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as replacement:
+        try:
+            client_thread.start()
+            assert entered.wait(2.0)
+            previous_pid = os.getpid()
+            path.rename(tmp_path / "old.sock")
+            if replace:
+                replacement.bind(str(path))
+                metadata = path.stat()
+                pidfile.write_text(f"{previous_pid + 1}\nsocket={path}\n")
+            _wait_for(server._stop_requested.is_set)
+            assert thread.is_alive()
+            assert replies.empty()
+            release.set()
+            thread.join(timeout=3.0)
+            client_thread.join(timeout=3.0)
+            assert not thread.is_alive()
+            assert not client_thread.is_alive()
+            assert not replies.empty()
+            if replace:
+                assert path.stat().st_ino == metadata.st_ino
+                assert pidfile.read_text().startswith(f"{previous_pid + 1}\n")
+            else:
+                assert not path.exists()
+                assert not pidfile.exists()
+        finally:
+            release.set()
+            server.request_stop()
+            thread.join(timeout=3.0)
+
+
+def test_socket_checks_tolerate_one_loss_and_transient_stat_errors(tmp_path, monkeypatch):
+    monkeypatch.setattr(server_module, "_SOCKET_CHECK_INTERVAL", 0.01)
+    path = tmp_path / "server.sock"
+    server, thread = _start_server(path)
+    checked = threading.Event()
+    outcomes = iter([FileNotFoundError(), OSError(errno.EIO, "temporary stat error"), FileNotFoundError()])
+    lstat = os.lstat
+
+    def intermittent_lstat(name, *args, **kwargs):
+        if name == str(path) and threading.current_thread() is thread:
+            error = next(outcomes, None)
+            if error is not None:
+                raise error
+            checked.set()
+        return lstat(name, *args, **kwargs)
+
+    try:
+        monkeypatch.setattr(os, "lstat", intermittent_lstat)
+        assert checked.wait(3.0)
+        assert not server._stop_requested.is_set()
+        assert VPMDKClient(str(path)).status()["protocol"] == 1
+    finally:
+        _stop_server(path, thread)

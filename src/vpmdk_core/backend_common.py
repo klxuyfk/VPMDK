@@ -642,9 +642,9 @@ def _coerce_bool_tag(value: str, tag_name: str) -> bool:
     """Parse boolean-like BCAR tags with descriptive errors."""
 
     text = str(value).strip().lower()
-    if text in {"1", "true", "yes", "on"}:
+    if text in {"1", "true", "t", ".true.", ".t.", "yes", "on"}:
         return True
-    if text in {"0", "false", "no", "off"}:
+    if text in {"0", "false", "f", ".false.", ".f.", "no", "off"}:
         return False
     raise ValueError(f"Invalid {tag_name} value: {value!r}")
 

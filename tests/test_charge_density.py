@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import json
 import time
 from pathlib import Path
 import importlib
@@ -578,6 +579,7 @@ def test_public_predict_charge_density_uses_deepdft_backend_runner(
 
 def test_public_predict_charge_density_uses_deepcdp_backend_runner(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ):
     atoms = Atoms(
         "H2",
@@ -590,14 +592,21 @@ def test_public_predict_charge_density_uses_deepcdp_backend_runner(
     def fake_runner(atoms_arg, **kwargs):
         seen["n_atoms"] = len(atoms_arg)
         seen.update(kwargs)
-        return np.ones(kwargs["grid_shape"], dtype=np.float32), None
+        return np.ones(kwargs["grid_shape"], dtype=np.float32), None, {
+            "species": ["H"], "rcut": 5.0, "nmax": 4, "lmax": 4,
+            "sigma": 0.5, "periodic": True, "activation": "relu", "weighting": None, "density_unit": "e/bohr3",
+        }
 
     monkeypatch.setattr(charge_density_module, "_run_deepcdp_backend", fake_runner)
+    checkpoint = tmp_path / "weights.pt"
+    checkpoint.touch()
 
     result = vpmdk.predict_charge_density(
         atoms,
         grid_shape=(4, 4, 4),
         backend="DeepCDP",
+        model_path=str(checkpoint),
+        density_unit="e/bohr3",
     )
 
     assert isinstance(result, vpmdk.ChargeDensityResult)
@@ -607,6 +616,8 @@ def test_public_predict_charge_density_uses_deepcdp_backend_runner(
     assert result.spin_density is None
     assert seen["grid_shape"] == (4, 4, 4)
     assert seen["n_atoms"] == len(atoms)
+    assert seen["density_unit"] == "e/bohr3"
+    assert result.metadata["model_config"]["density_unit"] == "e/bohr3"
 
 
 def test_charge3net_backend_allows_missing_source_dir_and_omits_device_flag_when_unspecified(
@@ -1033,18 +1044,18 @@ def test_deepcdp_backend_passes_checkpoint_and_soap_overrides(
         lambda python_executable, backend=None: "/tmp/deepcdp-env/bin/python",
     )
     monkeypatch.setattr(
-        charge_density_module.np,
-        "load",
-        lambda path: _FakeLoadedDensity(np.ones((2, 2, 2), dtype=np.float32)),
+        charge_density_module, "_load_metadata", lambda path: {"density_unit": "E/Bohr^3"},
     )
 
     def fake_run(command, **kwargs):
         seen["command"] = list(command)
+        output = command[command.index("--output") + 1]
+        np.savez(output, density=np.ones((2, 2, 2)), config=json.dumps({"density_unit": "e/bohr3"}))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(charge_density_module.subprocess, "run", fake_run)
 
-    density, spin_density = charge_density_module._run_deepcdp_backend(
+    density, spin_density, config = charge_density_module._run_deepcdp_backend(
         atoms,
         grid_shape=(2, 2, 2),
         device="cuda:0",
@@ -1061,7 +1072,9 @@ def test_deepcdp_backend_passes_checkpoint_and_soap_overrides(
 
     assert density.shape == (2, 2, 2)
     assert spin_density is None
+    assert config["density_unit"] == "e/bohr3"
     command = seen["command"]
+    assert command[command.index("--density-unit") + 1] == "e/bohr3"
     assert command[:2] == [
         "/tmp/deepcdp-env/bin/python",
         str(Path(charge_density_module.__file__).with_name("deepcdp_runner.py")),
@@ -1445,16 +1458,6 @@ def test_unconfigured_charge_backend_is_an_input_error(
     with pytest.raises(vpmdk.WorkdirInputError, match="model directory not found"):
         charge_density_module._run_deepdft_backend(atoms, grid_shape=(2, 2, 2))
 
-    monkeypatch.setattr(
-        charge_density_module,
-        "_resolve_deepcdp_checkpoint_path",
-        lambda model_path, source_dir: None,
-    )
-    monkeypatch.setattr(
-        charge_density_module,
-        "_resolve_charge_metadata_path",
-        lambda metadata_path, model_path, backend=None: None,
-    )
     with pytest.raises(vpmdk.WorkdirInputError, match="checkpoint not found"):
         charge_density_module._run_deepcdp_backend(atoms, grid_shape=(2, 2, 2))
 
@@ -1523,3 +1526,117 @@ def test_deepcdp_checkpoint_does_not_retry_corrupt_file():
             SimpleNamespace(load=load), Path("model.pt"), map_location="cpu",
         )
     assert len(calls) == 1
+
+
+_DEEPCDP_TEST_METADATA = {
+    "density_unit": "e/bohr3", "sigma": 1.0, "species": ["Si"],
+    "rcut": 10, "nmax": 5, "lmax": 5, "activation": "relu",
+}
+
+
+@pytest.mark.parametrize(("missing", "error"), [
+    ("checkpoint", "checkpoint not found"),
+    ("density_unit", "CHARGE_DEEPCDP_DENSITY_UNIT"),
+    ("sigma", "CHARGE_DEEPCDP_SIGMA"),
+    ("species", "CHARGE_DEEPCDP_SPECIES"),
+    ("rcut", "SOAP configuration for rcut"),
+    ("nmax", "SOAP configuration for nmax"),
+    ("lmax", "SOAP configuration for lmax"),
+    ("activation", "CHARGE_DEEPCDP_ACTIVATION"),
+])
+def test_deepcdp_rejects_missing_training_settings_before_calculation(
+    tmp_path, prepare_inputs, monkeypatch, missing, error,
+):
+    metadata = dict(_DEEPCDP_TEST_METADATA)
+    bcar = {"WRITE_CHGCAR": "1", "CHARGE_MLP": "DeepCDP"}
+    if missing == "checkpoint":
+        monkeypatch.delenv("VPMDK_DEEPCDP_MODEL", raising=False)
+        monkeypatch.delenv("VPMDK_CHARGE_MODEL", raising=False)
+    else:
+        (tmp_path / "weights.pt").touch()
+        bcar["CHARGE_MODEL"] = "weights.pt"
+        del metadata[missing]
+    (tmp_path / "config.json").write_text(json.dumps(metadata))
+    (tmp_path / "OUTCAR").write_text("previous")
+    prepare_inputs(
+        tmp_path, incar_overrides={"NSW": "0", "ENCUT": "400"},
+        extra_bcar=bcar,
+    )
+    monkeypatch.setattr(vpmdk, "_build_calculator_from_tags", lambda *a, **kw: pytest.fail("force calculator started"))
+    with pytest.raises(vpmdk.WorkdirInputError, match=error):
+        vpmdk.run_workdir(str(tmp_path))
+    assert (tmp_path / "OUTCAR").read_text() == "previous"
+
+
+def test_deepcdp_preflight_reads_training_settings_from_checkpoint_directory(tmp_path):
+    checkpoint = tmp_path / "weights.pt"
+    checkpoint.touch()
+    (tmp_path / "config.json").write_text(json.dumps(_DEEPCDP_TEST_METADATA))
+    charge_density_module._preflight_deepcdp_options({
+        "backend": "Deep_CDP", "model_path": str(checkpoint),
+    }, Atoms("Si"))
+
+
+@pytest.mark.parametrize(("unit", "convert"), [("e/bohr^3", True), ("e/ang3", False)])
+def test_deepcdp_runner_converts_the_declared_unit(tmp_path, monkeypatch, unit, convert):
+    from ase.units import Bohr
+
+    runner = deepcdp_runner_module
+    output = tmp_path / "density.npz"
+    args = SimpleNamespace(
+        input="unused", output=str(output), metadata_path=None, species="Si", soap_rcut=10,
+        soap_nmax=5, soap_lmax=5, soap_sigma=1.0, soap_periodic=True, density_unit=unit,
+        activation="relu", model_path="weights.pt", probe_count=8, device="cpu", source_dir=None,
+    )
+    monkeypatch.setattr(runner, "_parse_args", lambda: args)
+    monkeypatch.setattr(runner, "_load_input", lambda _: (Atoms("Si", cell=np.eye(3)), (2, 2, 2)))
+    monkeypatch.setattr(runner, "_predict_density", lambda *a, **kw: np.ones((2, 2, 2)))
+    assert runner.main() == 0
+    with np.load(output) as payload:
+        assert payload["density"] == pytest.approx(np.full((2, 2, 2), 1 / Bohr**3 if convert else 1))
+        assert json.loads(payload["config"].item())["density_unit"] == ("e/bohr3" if convert else "e/A3")
+
+
+@pytest.mark.parametrize(("density", "warn"), [(4.0, False), (0.0, True), (float("nan"), True)])
+def test_chgcar_reports_integral(tmp_path, capsys, density, warn):
+    atoms = Atoms("Si", cell=np.diag([1.0, 2.0, 3.0]), pbc=True)
+    vasp_compat.write_chgcar(tmp_path / "CHGCAR", atoms, np.full((2, 2, 2), density))
+    output = capsys.readouterr().out
+    assert f"integrated electron count = {density * 6:.8f}" in output
+    assert ("Warning:" in output) is warn
+
+
+def test_charge3net_runner_folds_periodic_coordinates_only(tmp_path, monkeypatch):
+    runner = charge3net_runner_module
+    cell = np.array([[4., 1., 0.], [0., 5., 1.], [1., 0., 6.]])
+    frac = np.array([[1.25, 1.5, -0.25]])
+    input_path = tmp_path / "density-input.npz"
+    np.savez(
+        input_path, numbers=[14], positions=frac @ cell, cell=cell,
+        pbc=[True, False, True], grid_shape=[2, 2, 2],
+    )
+    model = SimpleNamespace(load_state_dict=lambda _: None, to=lambda _: None, eval=lambda: None)
+    actual = []
+
+    class GraphReady(Exception):
+        pass
+
+    def inspect_atoms(atoms):
+        actual.append(atoms.get_scaled_positions(wrap=False))
+        raise GraphReady
+
+    monkeypatch.setattr(sys, "argv", [
+        "charge3net_runner", "--input", str(input_path), "--output", str(tmp_path / "density.npz"),
+        "--model-path", "weights.pt", "--device", "cpu",
+    ])
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(device=str))
+    monkeypatch.setattr(runner, "_ensure_torch_safe_globals", lambda _: None)
+    monkeypatch.setattr(runner, "_torch_load_checkpoint", lambda *a, **kw: {})
+    monkeypatch.setattr(runner, "_resolve_model_config", lambda *a, **kw: {})
+    monkeypatch.setattr(runner, "_normalize_state_dict", lambda _: {})
+    monkeypatch.setattr(runner, "_load_charge3net_modules", lambda _: (
+        lambda **kw: model, lambda **kw: SimpleNamespace(atoms_to_graph=inspect_atoms), None,
+    ))
+    with pytest.raises(GraphReady):
+        runner.main()
+    assert actual[0] == pytest.approx(np.array([[0.25, 1.5, 0.75]]))
