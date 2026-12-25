@@ -1,21 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.6.2 (2026-12-25)
 
-### Force-field backends
-
-- Added AtomicFlow-F as `MLP=ATOMICFLOW` (alias `ATOMICFLOW-F`). It requires
-  a local checkpoint and provides energies and forces for fully periodic or
-  nonperiodic systems, plus stress for fully periodic systems.
-
-### Eqnorm checkpoints
-
-- Local Eqnorm checkpoints use a private temporary cache. VPMDK v0.3.0
-  through v0.6.1 could overwrite a user's weights or leave the official
-  cache pointing to local weights when parallel runs shared a home
-  directory. Check `ls -la ~/.cache/eqnorm` for symlinks or files containing
-  `.vpmdk-backup-`. Compare local checkpoints with their backups and
-  download the official weights again if the cache was affected.
+This release fixes errors that may have affected results from earlier
+calculations. The entries below identify the affected versions and explain
+how to check earlier results.
 
 ### Molecular dynamics
 
@@ -58,6 +47,15 @@
   could return results from the original weights even when a request explicitly
   named that path. After a change, an explicit `MODEL` request exits with code
   5. Requests that inherit the resident model warn and use the loaded weights.
+
+### Eqnorm checkpoints
+
+- Local Eqnorm checkpoints use a private temporary cache. VPMDK v0.3.0
+  through v0.6.1 could overwrite a user's weights or leave the official
+  cache pointing to local weights when parallel runs shared a home
+  directory. Check `ls -la ~/.cache/eqnorm` for symlinks or files containing
+  `.vpmdk-backup-`. Compare local checkpoints with their backups and
+  download the official weights again if the cache was affected.
 
 ### Input parsing and constraints
 
@@ -140,6 +138,12 @@
   before inference. From v0.4.0 through v0.6.1, atoms outside the periodic
   cell could contribute incomplete density. Check the fractional coordinates
   of the structure used for the older prediction.
+
+### Force-field backends
+
+- Added AtomicFlow-F as `MLP=ATOMICFLOW` (alias `ATOMICFLOW-F`). It requires
+  a local checkpoint and provides energies and forces for fully periodic or
+  nonperiodic systems, plus stress for fully periodic systems.
 
 ## 0.6.1 (2026-12-08)
 
