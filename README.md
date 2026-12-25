@@ -37,8 +37,8 @@ VPMDK is an independent project with no affiliation with VASP Software GmbH.
 ## Supported Backends
 
 Force-field backends are CHGNet, ALIGNN-FF, MatGL / M3GNet, MACE, MACE-SOYO,
-Prophet, MatterSim, Matlantis, Eqnorm, MatRIS, AlphaNet, HIENet, Nequix,
-SevenNet / FlashTP, BAM-MP-core / BAM-MP-DeNS, BAM-V2, HyFF, Mena-LAM-6,
+Prophet, AtomicFlow-F, MatterSim, Matlantis, Eqnorm, MatRIS, AlphaNet, HIENet,
+Nequix, SevenNet / FlashTP, BAM-MP-core / BAM-MP-DeNS, BAM-V2, HyFF, Mena-LAM-6,
 Möbius OAM, ILMlip, NequIP, Allegro, ORB, UPET, TACE, EquFlash / EquFlashV2,
 EquiformerV3, FAIRChem v1/OCP and v2 (including UMA and eSEN), GRACE, and
 DeePMD-kit.

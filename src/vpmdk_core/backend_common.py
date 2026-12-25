@@ -153,6 +153,7 @@ _BACKEND_MODEL_POLICIES: Mapping[str, BackendModelPolicy] = {
     # published BAM-MP-core.pkl) are plain local files.
     "BAM": BackendModelPolicy(required=True, local_only=True),
     "BAM_V2": BackendModelPolicy(required=True, local_only=True),
+    "ATOMICFLOW": BackendModelPolicy(required=True, local_only=True),
     "MENA": BackendModelPolicy(required=True, local_only=True),
     "MOBIUS": BackendModelPolicy(required=True, local_only=True),
     "EQUFLASH": BackendModelPolicy(required=True, local_only=True),

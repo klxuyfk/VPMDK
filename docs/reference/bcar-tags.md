@@ -131,6 +131,12 @@ server mode), not as a retryable calculation failure.
 
 ## Force-Field Backend Tags
 
+### AtomicFlow-F
+
+Use `MLP=ATOMICFLOW` or `MLP=ATOMICFLOW-F` with a local checkpoint file in
+`MODEL`. `DEVICE` selects the PyTorch device. See
+[AtomicFlow-F](backends.md#atomicflow-f).
+
 ### Matlantis
 
 - `MATLANTIS_MODEL_VERSION` (default: pinned stable `v9.0.0`)

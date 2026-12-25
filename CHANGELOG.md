@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Force-field backends
+
+- Added AtomicFlow-F as `MLP=ATOMICFLOW` (alias `ATOMICFLOW-F`). It requires
+  a local checkpoint and provides energies and forces for fully periodic or
+  nonperiodic systems, plus stress for fully periodic systems.
+
 ### Eqnorm checkpoints
 
 - Local Eqnorm checkpoints use a private temporary cache. VPMDK v0.3.0

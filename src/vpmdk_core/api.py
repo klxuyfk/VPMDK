@@ -58,6 +58,7 @@ def _require_backend_config(backend: object) -> BackendConfig:
 
 _BASE_CAPABILITIES: dict[str, BackendCapabilities] = {
     "ALIGNN": BackendCapabilities(),
+    "ATOMICFLOW": BackendCapabilities(metadata={"mixed_pbc": False, "stress_requires_full_pbc": True}),
     "BAM": BackendCapabilities(),
     "BAM_V2": BackendCapabilities(metadata={"mixed_pbc": True, "stress_requires_full_pbc": True}),
     "CHGNET": BackendCapabilities(spin=True),
@@ -121,6 +122,7 @@ def _backend_available(name: str) -> bool:
     root = _root()
     checks = {
         "ALIGNN": lambda: root._get_alignn_calculator_cls() is not None,
+        "ATOMICFLOW": lambda: root._get_atomicflow_calculator_cls() is not None,
         "BAM": lambda: root.BAMCalculator is not None,
         "BAM_V2": lambda: root._get_bam_v2_calculator_cls() is not None,
         "CHGNET": lambda: root.CHGNetCalculator is not None,

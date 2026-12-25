@@ -19,6 +19,7 @@ _SIMPLE_CALCULATORS: Dict[str, tuple[str, str]] = {}
 
 _CALCULATOR_BUILDERS: Dict[str, str] = {
     "ALIGNN": "_build_alignn_calculator",
+    "ATOMICFLOW": "_build_atomicflow_calculator",
     "BAM": "_build_bam_calculator",
     "BAM_V2": "_build_bam_v2_calculator",
     "CHGNET": "_build_chgnet_calculator",

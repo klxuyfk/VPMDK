@@ -26,6 +26,7 @@ is also an error.
 | `MACE` | `mace-torch` / `MACECalculator` | local model path | upstream default calculator behavior when `MODEL` is omitted | `DEVICE`; an explicit missing/non-path `MODEL` is rejected rather than replaced with the default |
 | `MACE_SOYO` | `MACE-SOYO` / `MACESoyoCalculator` | required local `.pth` checkpoint or exported `.pt2` package | none | CUDA only; `MACE_SOYO_HEAD`; independent of ordinary MACE; `MACE_SOYO_CUEQ_METHOD` for direct checkpoints |
 | `PROPHET` | `prophet-mlip` / `KairosCalculator` | required local checkpoint, such as `prophet-oame-mbd.pt` | none | `DEVICE`, `PROPHET_USE_KERNEL`, `PROPHET_USE_COMPILE`; VPMDK defaults both options to false, selecting Prophet's portable e3nn path; kernels require a CUDA device and the upstream `kernel` extra |
+| `ATOMICFLOW` | `atomicflow-f` / `prophet_flow.calculator.AtomicFlowCalculator` | required local checkpoint file | none | `DEVICE`; full or no periodicity, stress for full periodicity. See [AtomicFlow-F](#atomicflow-f). |
 | `MATTERSIM` | `mattersim` / `MatterSimCalculator` | optional existing local checkpoint or non-path `from_checkpoint` preset such as `mattersim-v1.0.0-5M` | calculator default | `DEVICE`, `MATTERSIM_COMPUTE_STRESS`, `MATTERSIM_STRESS_WEIGHT`; missing path-shaped values fail immediately; explicit presets require `from_checkpoint` or the legacy `load_path` API and are never replaced by the default |
 | `MATLANTIS` | `pfp-api-client` / estimator service | opaque model version string or optional model name | `v9.0.0` with `R2SCAN` | `MATLANTIS_MODEL_VERSION`, `MATLANTIS_PRIORITY`, `MATLANTIS_CALC_MODE`, `MATLANTIS_MAX_RETRIES`; nondefault model versions use their own upstream calc-mode default unless a mode is explicit; same-named local files do not change version resolution |
 | `EQNORM` | `eqnorm` / `EqnormCalculator` | local checkpoint or named model | `eqnorm-mptrj` | `EQNORM_VARIANT`, `EQNORM_COMPILE`; named models cached in `~/.cache/eqnorm` |
@@ -190,9 +191,10 @@ stress block is omitted and a warning says so.
 Device handling is backend-specific:
 
 - most Torch-style backends use `DEVICE` directly
-- backends that call VPMDK's `_resolve_device()` helper, including `HYFF`,
-  `MENA`, `MOBIUS`, `BAM_V2`, and `ILMLIP`, select `cuda` when `DEVICE`
-  is omitted and PyTorch reports that CUDA is available, or `cpu` otherwise
+- backends that call VPMDK's `_resolve_device()` helper, including
+  `ATOMICFLOW`, `HYFF`, `MENA`, `MOBIUS`, `BAM_V2`, and `ILMLIP`, select
+  `cuda` when `DEVICE` is omitted and PyTorch reports that CUDA is available,
+  or `cpu` otherwise
 - other backends, such as FAIRChem and ORB, pass the raw `DEVICE` value through
   and otherwise stay on the backend's own default device behavior
 - `NEQUIX_BACKEND=torch` supports explicit post-construction device transfer
@@ -421,6 +423,36 @@ Use the standard [CLI workflows](../user-guide/cli-workflows.md) with the BCAR
 settings above. See the
 [environment recipe](../development/backend-environments.md#alignn-ff) and
 [real-model checks](../development/validation.md#2026-11-07-alignn-ff-validation).
+
+## AtomicFlow-F
+
+Install [AtomicFlow-F](https://github.com/SuthPhy2Ai/AtomicFlow-F) using the
+[pinned environment recipe](../development/backend-environments.md#atomicflow-f).
+Download the [published checkpoint](https://github.com/SuthPhy2Ai/AtomicFlow-F/releases/download/v1.0.0/autonomous_champion.pt),
+set `MLP=ATOMICFLOW` (alias `ATOMICFLOW-F`), and point `MODEL` to the file.
+The checkpoint covers 89 elements, H through Bi and Ac through Pu.
+
+Fully periodic and nonperiodic structures support energy and forces. Stress
+requires all three axes to be periodic. Energy is the raw model output without
+MP2020 corrections. VPMDK relaxes structures entirely with its own force-based
+optimizers using the ASE calculator. The final structure can therefore differ
+from those produced by the upstream five-stage, force-free prediction workflow.
+
+AtomicFlow-F's calculator enforces a process-wide restriction on Prophet
+weights and loaded Prophet models. Run `PROPHET` and `ATOMICFLOW` in separate
+Python processes. Keep calculation directories and weights outside paths
+containing `prophet-oame-mbd`, `prophet-v1-mag`, or `/prophet/checkpoints/`
+because the active calculator blocks opening any file with a matching path,
+regardless of case.
+
+Loading a checkpoint can take tens of seconds on CPU. One-shot NEB creates a
+calculator per image, so startup time and memory use grow with the image count.
+Resident NEB shares a single calculator across images. For many short runs,
+use the [resident server](../user-guide/server-mode.md) to reuse the loaded model.
+On the CUDA e3nn path, PyTorch's peak allocated GPU memory was about 11 GiB
+for a 108-atom Cu cell.
+
+Code MIT, weights CC-BY-4.0.
 
 ## HyFF
 

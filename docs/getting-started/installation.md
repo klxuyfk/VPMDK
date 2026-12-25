@@ -100,6 +100,8 @@ Common packages:
 - `orb-models` for `MLP=ORB`
 - `upet` for `MLP=UPET`
 - `TACE` for `MLP=TACE`
+- AtomicFlow-F for `MLP=ATOMICFLOW`. Install from the pinned Git URL in the
+  [AtomicFlow-F recipe](../development/backend-environments.md#atomicflow-f).
 - HyFF for `MLP=HYFF`. Install from the pinned Git URL in the
   [HyFF recipe](../development/backend-environments.md#hyff). Requires Python 3.11 or newer.
 - Mena-Lab for `MLP=MENA`. Install from the pinned Git URL in the

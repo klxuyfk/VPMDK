@@ -20,7 +20,7 @@ import vpmdk
 from tests.conftest import _LAZY_CALCULATOR_GETTERS
 from vpmdk_core import server
 from vpmdk_core.api import _BASE_CAPABILITIES
-from vpmdk_core.backends import hyff, ilmlip, m3gnet, mena, mobius
+from vpmdk_core.backends import atomicflow, hyff, ilmlip, m3gnet, mena, mobius
 from vpmdk_core.backends import misc as backend_misc
 from vpmdk_core.client import VPMDKClient, client_cli
 from vpmdk_core.execution import _wrap_atoms_preserving_calculator_cache
@@ -29,6 +29,7 @@ from vpmdk_core.execution import _wrap_atoms_preserving_calculator_cache
 _P = vpmdk.BackendModelPolicy
 _EXPECTED_BACKEND_MODEL_POLICY = {
     "ALIGNN": _P(default_value="alignn_ff_mptrj", allow_named=True),
+    "ATOMICFLOW": _P(required=True, local_only=True),
     "BAM": _P(required=True, local_only=True),
     "BAM_V2": _P(required=True, local_only=True),
     "CHGNET": _P(allow_named=True),
@@ -172,6 +173,7 @@ def test_shared_model_resolver_classifies_backend_defaults(
         "PROPHET",
         "MENA",
         "MOBIUS",
+        "ATOMICFLOW",
         "BAM_V2",
     ],
 )
@@ -212,6 +214,7 @@ def test_shared_model_resolver_requires_model_for_required_backends(backend: str
         "HYFF",
         "MENA",
         "MOBIUS",
+        "ATOMICFLOW",
         "BAM_V2",
         "ILMLIP",
     ],
@@ -248,6 +251,7 @@ def test_shared_model_resolver_classifies_existing_local_models(
         "DEEPMD",
         "MENA",
         "MOBIUS",
+        "ATOMICFLOW",
         "BAM_V2",
     ],
 )
@@ -523,6 +527,7 @@ def test_matgl_delegates_slash_registry_id_but_rejects_path_typo(
         "HYFF",
         "MENA",
         "MOBIUS",
+        "ATOMICFLOW",
         "BAM_V2",
         "ILMLIP",
     ],
@@ -4717,6 +4722,7 @@ def test_model_reference_rejects_a_fifo_path(tmp_path):
         ("MENA-LAM-6", "mena.pt", {}, ("mena.pt",), {"lot": "mp"}),
         ("MENA", "mena.pt", {"MENA_LOT": "mp_pbeU"}, ("mena.pt",), {"lot": "mp_pbeU"}),
         ("Möbius OAM", "model.pt", {}, ("model.pt",), {}),
+        ("ATOMICFLOW-F", "model.pt", {}, (), {"checkpoint_path": "model.pt"}),
         ("BAM-V2-Athena-OAM", "model.pt", {}, ("model.pt",), {"edge_chunk": 0}),
         ("BAM_V2", "model.pt", {"BAM_V2_EDGE_CHUNK": "4096"}, ("model.pt",), {"edge_chunk": 4096}),
         ("ILMLIP", None, {}, (), {}),
@@ -4754,6 +4760,8 @@ def test_optional_backend_calculator_arguments(
     [
         ("MENA", None, ValueError, "MENA requires MODEL"),
         ("MOBIUS", None, ValueError, "MOBIUS requires MODEL"),
+        ("ATOMICFLOW", None, ValueError, "ATOMICFLOW requires MODEL"),
+        ("ATOMICFLOW", "https://example.org/weights.pt", FileNotFoundError, "ATOMICFLOW MODEL path not found"),
         ("BAM_V2", None, ValueError, "BAM_V2 requires MODEL"),
         ("BAM_V2", "weights.PKL", ValueError, "race_v2_torch.convert"),
         ("HYFF", "missing.safetensors", FileNotFoundError, "HYFF MODEL path not found"),
@@ -4778,6 +4786,7 @@ def test_optional_backend_import_reports_installation_hint(monkeypatch, backend,
 
 
 @pytest.mark.parametrize(("alias", "backend"), [
+    ("AtomicFlow-F", "ATOMICFLOW"), ("ATOMICFLOW_F", "ATOMICFLOW"), ("ATOMICFLOW F", "ATOMICFLOW"),
     ("Mobius-OAM", "MOBIUS"), ("MOBIUS OAM", "MOBIUS"),
     ("Mo\N{COMBINING DIAERESIS}bius", "MOBIUS"),
     ("MENA_LAM_6", "MENA"), ("BAM_V2_ATHENA_OAM", "BAM_V2"),
@@ -4826,7 +4835,7 @@ def test_mena_invalid_lot_fails_before_loading_checkpoint(tmp_path, prepare_inpu
         server._load_backend_for_server(str(tmp_path), None)
 
 
-@pytest.fixture(params=["HYFF", "MENA", "MOBIUS", "BAM_V2", "ILMLIP"])
+@pytest.fixture(params=["HYFF", "MENA", "MOBIUS", "BAM_V2", "ILMLIP", "ATOMICFLOW"])
 def species_workdir(request, tmp_path, prepare_inputs, dummy_calculator_cls, monkeypatch):
     backend = request.param
     path = tmp_path / ("weights.safetensors" if backend == "HYFF" else "weights.pt")
@@ -4870,6 +4879,12 @@ def species_workdir(request, tmp_path, prepare_inputs, dummy_calculator_cls, mon
                 calculator._ref_energies_kcal = references
             elif backend == "MOBIUS":
                 calculator.batch_builder = SimpleNamespace(elements=symbols)
+            elif backend == "ATOMICFLOW":
+                lookup = np.full(15, -1)
+                lookup[14] = 0
+                calculator.pes_model = SimpleNamespace(
+                    z2species=lookup if state == "declared" else lookup[None, :],
+                )
             elif backend == "BAM_V2":
                 calculator.model = SimpleNamespace(atomic_numbers=[number])
             else:
@@ -5154,18 +5169,71 @@ def test_hyff_resident_keeps_the_model_path_used_for_its_sidecar(tmp_path):
         server.validate_request_backend(resident, {"MODEL": weights.name}, request_base_dir=str(tmp_path))
 
 
+def test_atomicflow_resident_compares_model_paths_and_aliases(tmp_path):
+    weights = tmp_path / "weights.pt"
+    weights.touch()
+    other = tmp_path / "other.pt"
+    other.touch()
+    alias = tmp_path / "alias.pt"
+    alias.symlink_to(weights)
+    resident = server.backend_identity(
+        {"MLP": "AtomicFlow-F", "MODEL": weights.name, "DEVICE": "cpu"}, base_dir=str(tmp_path),
+    )
+    server.validate_request_backend(
+        resident, {"MLP": "ATOMICFLOW F", "MODEL": alias.name}, request_base_dir=str(tmp_path),
+    )
+    with pytest.raises(server.BackendConfigurationMismatch, match="MODEL request"):
+        server.validate_request_backend(resident, {"MODEL": other.name}, request_base_dir=str(tmp_path))
+
+
+def test_atomicflow_imports_the_pinned_entrypoint(monkeypatch, tmp_path):
+    model = tmp_path / "weights.pt"
+    model.touch()
+    entrypoint = Mock(return_value=Calculator())
+    monkeypatch.setattr(vpmdk, "_get_atomicflow_calculator_cls", atomicflow._get_atomicflow_calculator_cls)
+    monkeypatch.setitem(sys.modules, "prophet_flow.calculator", SimpleNamespace(AtomicFlowCalculator=entrypoint))
+    vpmdk.build_calculator(vpmdk.BackendConfig(mlp="ATOMICFLOW", model=str(model), device="cpu"))
+    entrypoint.assert_called_once_with(checkpoint_path=str(model), device="cpu")
+
+
+def test_atomicflow_preserves_upstream_errors(monkeypatch, tmp_path):
+    model = tmp_path / "weights.pt"
+    model.touch()
+    config = vpmdk.BackendConfig(mlp="ATOMICFLOW", model=str(model), device="cpu")
+    firewall = RuntimeError("ZERO-TEACHER FIREWALL VIOLATION at startup")
+    monkeypatch.setattr(vpmdk, "_get_atomicflow_calculator_cls", lambda: Mock(side_effect=firewall))
+    with pytest.raises(RuntimeError, match="ZERO-TEACHER FIREWALL") as caught:
+        vpmdk.build_calculator(config)
+    assert caught.value is firewall
+
+    class MixedBoundaryCalculator(Calculator):
+        implemented_properties = ["energy"]
+
+        def calculate(self, atoms=None, properties=("energy",), system_changes=all_changes):
+            raise ValueError("mixed PBC is not supported")
+
+    monkeypatch.setattr(
+        vpmdk, "_get_atomicflow_calculator_cls", lambda: Mock(return_value=MixedBoundaryCalculator()),
+    )
+    atoms = Atoms("Si", cell=np.eye(3), pbc=(True, True, False))
+    with pytest.raises(ValueError, match="mixed PBC is not supported"):
+        vpmdk.single_point(atoms, config)
+
+
 def test_optional_backend_availability_and_capabilities(monkeypatch):
     for backend, getter in _LAZY_CALCULATOR_GETTERS.items():
         monkeypatch.setattr(vpmdk, getter, lambda backend=backend: None if backend == "ILMLIP" else object())
     specs = {spec.name: spec for spec in vpmdk.list_backends()}
     assert specs["HYFF"].default_model == "mat-pro"
     assert specs["ILMLIP"].default_model is None
-    for name in ("HYFF", "MENA", "MOBIUS", "BAM_V2", "ILMLIP"):
+    assert specs["ATOMICFLOW"].default_model is None
+    for name in ("HYFF", "MENA", "MOBIUS", "BAM_V2", "ILMLIP", "ATOMICFLOW"):
         spec = specs[name]
         assert spec.available == (name != "ILMLIP")
         caps = spec.capabilities
         assert caps.energy and caps.forces and caps.stress
-        assert caps.metadata["mixed_pbc"] == (name != "HYFF")
+        assert caps.metadata["mixed_pbc"] == (name not in {"HYFF", "ATOMICFLOW"})
+    assert specs["ATOMICFLOW"].capabilities.metadata["stress_requires_full_pbc"]
     assert specs["BAM_V2"].capabilities.metadata["stress_requires_full_pbc"]
     assert specs["MENA"].capabilities.metadata["stress_requires_full_pbc"]
     assert specs["MOBIUS"].capabilities.metadata["stress_requires_volume"]
