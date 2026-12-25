@@ -327,6 +327,26 @@ Keep the distributed checkpoint filename so VPMDK can identify the registered
 architecture. For a renamed checkpoint, set `ORB_MODEL` explicitly. See the
 [ORB reference](../reference/backends.md#orb).
 
+## AtomicFlow-F
+
+Use Python 3.12. Install a PyTorch wheel for your platform, then the pinned
+AtomicFlow-F package. CPU and CUDA inference were verified with PyTorch
+2.8.0+cu126. Upstream automatically selects the optional `openequivariance`
+kernels on supported CUDA devices when installed. This recipe and its
+validation use the e3nn path without that extension.
+
+```bash
+python -m pip install 'torch==2.8.0' --index-url https://download.pytorch.org/whl/cu126
+python -m pip install 'e3nn>=0.5.6,<0.7' 'atomicflow-f @ git+https://github.com/SuthPhy2Ai/AtomicFlow-F.git@d5941deb724644c4db196e0f0f145253da2bdf11'
+curl --fail --location --remote-name https://github.com/SuthPhy2Ai/AtomicFlow-F/releases/download/v1.0.0/autonomous_champion.pt
+echo 'acc46b2b81800ad85eeda98c9a098673f84081d588c2d2208459809dc6a3aa9b  autonomous_champion.pt' | sha256sum --check
+```
+
+Use `MLP=ATOMICFLOW`, `MODEL=/path/to/autonomous_champion.pt`, and
+`DEVICE=cpu` or `DEVICE=cuda` to select the device. See
+[AtomicFlow-F](../reference/backends.md#atomicflow-f) for boundary conditions,
+element coverage, and licensing.
+
 ## HyFF
 
 Requires Python 3.11 or newer.

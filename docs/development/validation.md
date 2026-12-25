@@ -375,6 +375,7 @@ optional package is missing.
 
 | Environment recipe | Test under `tests/integration/` | Model variable | Example value |
 | --- | --- | --- | --- |
+| [AtomicFlow-F](backend-environments.md#atomicflow-f) | `test_atomicflow.py` | `VPMDK_ATOMICFLOW_MODEL` | `/path/to/autonomous_champion.pt` |
 | [BAM-V2](backend-environments.md#bam-v2) | `test_bam_v2.py` | `VPMDK_BAM_V2_MODEL` | `/path/to/race-v2.1-torch.pt` |
 | [HyFF](backend-environments.md#hyff) | `test_hyff.py` | `VPMDK_HYFF_MODEL` | `mat-pro` or `/path/to/weights.safetensors` |
 | [ILMlip](backend-environments.md#ilmlip) | `test_ilmlip.py` | `VPMDK_ILMLIP_MODEL` | `OAM-S-mpa` or `/path/to/OAM-S-mpa.pt` |

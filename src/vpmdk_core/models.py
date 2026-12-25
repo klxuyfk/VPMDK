@@ -16,6 +16,7 @@ from .compat.vasp import (
 
 
 _MLP_NAME_ALIASES = {
+    "ATOMICFLOW_F": "ATOMICFLOW",
     "BAM_V2": "BAM_V2",
     "BAM_V2_ATHENA_OAM": "BAM_V2",
     "MENA_LAM_6": "MENA",

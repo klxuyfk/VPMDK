@@ -196,6 +196,7 @@ def pytest_configure() -> None:
 
 
 _LAZY_CALCULATOR_GETTERS = {
+    "ATOMICFLOW": "_get_atomicflow_calculator_cls",
     "BAM_V2": "_get_bam_v2_calculator_cls",
     "HYFF": "_get_hyff_calculator_cls",
     "ILMLIP": "_get_ilmlip_calculator_loader",

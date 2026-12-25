@@ -457,6 +457,7 @@ from .backends.alignn import _build_alignn_calculator, _get_alignn_calculator_cl
 from .backends.mace_soyo import _build_mace_soyo_calculator, _get_mace_soyo_calculator_cls
 from .backends.bam import _build_bam_calculator
 from .backends import bam_v2 as _bam_v2_backend
+from .backends import atomicflow as _atomicflow_backend
 from .backends import hyff as _hyff_backend
 from .backends import ilmlip as _ilmlip_backend
 from .backends import mena as _mena_backend
@@ -757,6 +758,8 @@ from .client import (
     VPMDKClientError,
 )
 
+_build_atomicflow_calculator = _atomicflow_backend._build_atomicflow_calculator
+_get_atomicflow_calculator_cls = _atomicflow_backend._get_atomicflow_calculator_cls
 _build_bam_v2_calculator = _bam_v2_backend._build_bam_v2_calculator
 _get_bam_v2_calculator_cls = _bam_v2_backend._get_bam_v2_calculator_cls
 _build_hyff_calculator = _hyff_backend._build_hyff_calculator
