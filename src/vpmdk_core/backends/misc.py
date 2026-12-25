@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from typing import Any, Dict, List
+from urllib.parse import unquote, urlsplit
+
+from ..backend_common import ModelReference, ModelReferenceKind
 
 
 def _root():
@@ -129,6 +133,39 @@ def _build_matlantis_calculator(bcar_tags: Dict[str, str]):
     return root.MatlantisASECalculator(root.MatlantisEstimator(**estimator_kwargs))
 
 
+def _resolve_orb_model_name(
+    explicit_name: str | None, weights: ModelReference, *, announce: bool = False,
+) -> str:
+    """Use the registered architecture named by an ORB checkpoint filename."""
+
+    root = _root()
+    if weights.kind is ModelReferenceKind.DEFAULT:
+        return explicit_name or root.DEFAULT_ORB_MODEL
+
+    path = str(weights.value)
+    if weights.kind is ModelReferenceKind.NAMED_MODEL:
+        path = unquote(urlsplit(path).path)
+    basename = os.path.basename(path)
+    stem, _ = os.path.splitext(basename)
+    candidate = re.sub(r"-[0-9]{8}$", "", stem.casefold().replace("_", "-"))
+    registry = root.ORB_PRETRAINED_MODELS or {}
+    matches = [name for name in registry if name.casefold().replace("_", "-") == candidate]
+    inferred_name = matches[0] if len(matches) == 1 else None
+    if explicit_name:
+        if announce and inferred_name and inferred_name != explicit_name:
+            print(f"Warning: ORB checkpoint filename names {inferred_name}, but ORB_MODEL selects {explicit_name}.")
+        return explicit_name
+    if inferred_name is None:
+        available = ", ".join(sorted(registry))
+        raise ValueError(
+            f"Cannot determine the ORB architecture from checkpoint filename {basename!r}. "
+            f"Set ORB_MODEL to the architecture used for training. Available: {available}"
+        )
+    if announce:
+        print(f"ORB: using architecture {inferred_name} from the checkpoint filename.")
+    return inferred_name
+
+
 def _build_orb_calculator(bcar_tags: Dict[str, str]):
     """Create the ORB ASE calculator configured from BCAR tags."""
 
@@ -136,7 +173,8 @@ def _build_orb_calculator(bcar_tags: Dict[str, str]):
     if root.ORBCalculator is None or root.ORB_PRETRAINED_MODELS is None:
         raise RuntimeError("ORB calculator not available. Install orb-models and dependencies.")
 
-    model_name = bcar_tags.get("ORB_MODEL") or root.DEFAULT_ORB_MODEL
+    weights_reference = root._resolve_backend_model_reference("ORB", bcar_tags.get("MODEL"))
+    model_name = _resolve_orb_model_name(bcar_tags.get("ORB_MODEL"), weights_reference, announce=True)
     model_factory = root.ORB_PRETRAINED_MODELS.get(model_name)
     if model_factory is None:
         supported = ", ".join(sorted(root.ORB_PRETRAINED_MODELS))
@@ -149,9 +187,6 @@ def _build_orb_calculator(bcar_tags: Dict[str, str]):
     # thread, and later processes can reuse that graph from the FX cache.
     compile_flag = (
         False if compile_value is None else root._coerce_bool_tag(compile_value, "ORB_COMPILE")
-    )
-    weights_reference = root._resolve_backend_model_reference(
-        "ORB", bcar_tags.get("MODEL")
     )
     # Omitting the keyword lets the factory use its default checkpoint URL.
     model_kwargs = {}

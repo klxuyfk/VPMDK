@@ -29,6 +29,8 @@ entry point built on top of `BackendConfig`.
 ### `single_point(atoms, ...) -> SinglePointResult`
 
 Runs one energy/forces evaluation, plus stress when exposed by the calculator.
+The three execution functions update the supplied `Atoms` in place.
+`result.atoms` is a snapshot at return time with the same calculator attached.
 
 Key parameters:
 
@@ -80,12 +82,16 @@ Convenience arguments when `config` is omitted:
 | `temperature_end` | `None` |
 | `thermostat_kwargs` | `{}` |
 | `smass` | `None` |
+| `initialize_velocities` | `None` |
 
 Special semantics:
 
 - `steps=0` is valid and behaves like a single-point evaluation of the current
   structure without advancing dynamics
 - `advanced=False` marks that fallback step
+- `initialize_velocities=None` keeps nonzero input velocities and initializes
+  an all-zero state from `temperature`. Use `True` to always reinitialize, as
+  in 0.6.1 and earlier, or `False` to keep the supplied state even at rest
 - `nose_hoover` and `nose_hoover_chain` require positive `temperature` and
   `temperature_end` values
 - `thermostat_kwargs` accepts thermostat-specific keys such as
@@ -105,7 +111,10 @@ Parameters are grouped into:
 - generic batching: `max_probes_per_batch`
 - DeepCDP options: `metadata_path`, `charge_species`, `soap_rcut`,
   `soap_nmax`, `soap_lmax`, `soap_sigma`, `soap_periodic`, `activation`,
-  `weighting`
+  `weighting`, `density_unit`. Set `soap_sigma` and `density_unit` explicitly
+  or provide `sigma` and `density_unit` in the metadata JSON. Returned density
+  is in electrons per cubic ångström. DeepCDP includes the effective settings
+  under `metadata["model_config"]`.
 
 ### `charge_density(...)`
 
@@ -193,6 +202,7 @@ Class helpers:
 | `temperature_end` | `None` |
 | `thermostat_kwargs` | `{}` |
 | `smass` | `None` |
+| `initialize_velocities` | `None` |
 | `compat` | `vpmdk.compat.vasp.VaspMDConfig \| None` |
 
 Computed property:
@@ -200,8 +210,13 @@ Computed property:
 - `effective_mdalgo`: explicit `mdalgo` when set, otherwise the value derived
   from `thermostat`
 
+With `thermostat="nve"`, supplying `temperature_end` rescales velocities
+toward the target during the run. INCAR NVE leaves velocities unscaled by `TEEND`.
+
 Nose-Hoover chain notes:
 
+- The Python API interprets `smass` as a damping time in fs. The INCAR
+  `SMASS` tag instead selects a velocity mode or specifies a Nosé mass in amu.
 - `NHC_PERIOD` is interpreted in MD steps and multiplied by `timestep_fs`
   before ASE receives the damping time
 - `NHC_NCHAINS=0` is VASP's NVE switch-off mode; use `thermostat="nve"` or

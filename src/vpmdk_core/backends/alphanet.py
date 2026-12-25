@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Mapping
 from typing import Any, Dict
 
 
@@ -188,6 +189,33 @@ def _load_alphanet_config(
     return config
 
 
+def _validate_alphanet_checkpoint(calculator, checkpoint_path: str) -> None:
+    # AlphaNet's inference calculator loads .ckpt with strict=False. Validate
+    # the learned parameters. Fixed physical buffers are initialized by the model.
+    try:
+        expected = {name for name, _ in calculator.model.named_parameters()}
+    except Exception:
+        return
+    if not expected:
+        return
+
+    import torch
+
+    checkpoint = torch.load(checkpoint_path, map_location="cpu")
+    if not isinstance(checkpoint, Mapping):
+        raise ValueError("AlphaNet .ckpt must contain a model state dictionary.")
+    if isinstance(checkpoint.get("state_dict"), Mapping):
+        raise ValueError(
+            "AlphaNet MODEL is a Lightning checkpoint. Convert it with "
+            "python -m alphanet.state_dict -i INPUT.ckpt -o OUTPUT.ckpt "
+            "and set --prefix and --replacement to match the inference model's keys."
+        )
+    missing = sorted(expected - checkpoint.keys())
+    if missing:
+        examples = ", ".join(missing[:5])
+        raise ValueError(f"AlphaNet checkpoint is missing learned parameters ({len(missing)}), including {examples}.")
+
+
 def _build_alphanet_calculator(bcar_tags: Dict[str, str], *, structure=None):
     """Create the AlphaNet ASE calculator configured from BCAR tags."""
 
@@ -225,9 +253,12 @@ def _build_alphanet_calculator(bcar_tags: Dict[str, str], *, structure=None):
         compute_stress=use_pbc,
     )
 
-    return root.AlphaNetCalculator(
+    calculator = root.AlphaNetCalculator(
         ckpt_path=checkpoint_path,
         config=config,
         device=device,
         precision=precision,
     )
+    if model_reference.kind is root.ModelReferenceKind.LOCAL_PATH and checkpoint_path.endswith(".ckpt"):
+        _validate_alphanet_checkpoint(calculator, checkpoint_path)
+    return calculator

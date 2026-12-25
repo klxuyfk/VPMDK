@@ -6,15 +6,92 @@ import sys
 from typing import Dict
 
 import numpy as np
+from ase import units
+from ase.md.md import MolecularDynamics
+from ase.md.verlet import VelocityVerlet
 
 from ..compat.vasp import VaspCompatConfig, VaspMDConfig
 from ..models import MDConfig
 from ..observers import PrintProgressObserver, VaspCompatObserver
-from .common import _nose_hoover_chain_degrees_of_freedom
+from ..settings.incar import _normalize_mdalgo
+from .common import _degrees_of_freedom_or_none, _nose_hoover_chain_degrees_of_freedom
 
 
 def _root():
     return sys.modules["vpmdk_core"]
+
+
+def _incar_md_method(mdalgo: int, smass: float) -> str:
+    """Resolve the legacy SMASS modes before selecting an ASE thermostat."""
+
+    if mdalgo in (0, 2) and smass >= 0:
+        return "nose-hoover"
+    if mdalgo == 0 and smass in (-1, -2):
+        return "rescale" if smass == -1 else "constant-velocity"
+    if mdalgo in (1, 3, 4, 5):
+        return "ase"
+    _normalize_mdalgo(mdalgo)
+    return "nve"
+
+
+def _incar_md_degrees_of_freedom(atoms) -> int:
+    total = 3 * len(atoms)
+    if atoms.constraints:
+        return atoms.get_number_of_degrees_of_freedom() or total
+    return total - 3 or total
+
+
+def _nose_hoover_mass(atoms, smass: float, timestep: float, peak_temperature: float) -> float:
+    """Return the Nosé mass in ASE units (amu Å²)."""
+
+    if smass > 0:
+        first_vector = atoms.cell[0]
+        return smass * float(first_vector @ first_vector)
+    period = 40.0 * timestep * units.fs
+    return 2.0 * _incar_md_degrees_of_freedom(atoms) * units.kB * peak_temperature * (period / (2.0 * np.pi))**2
+
+
+class _NoseHoover(VelocityVerlet):
+    """Fixed-cell, one-variable Nosé–Hoover dynamics with symmetric splitting."""
+
+    def __init__(self, atoms, timestep, *, mass: float, temperature: float):
+        super().__init__(atoms, timestep, logfile=None)
+        self.mass = mass
+        self.ndof = _incar_md_degrees_of_freedom(atoms)
+        self.xi = 0.0
+        self.eta = 0.0
+        self.set_temperature(temperature)
+
+    def set_temperature(self, temperature: float) -> None:
+        self.thermal_energy = self.ndof * units.kB * temperature
+
+    def _thermostat_step(self, dt: float) -> None:
+        atoms = self.atoms
+        half_step_over_mass = 0.5 * dt / self.mass
+        self.xi += half_step_over_mass * (2.0 * atoms.get_kinetic_energy() - self.thermal_energy)
+        self.eta += dt * self.xi
+        atoms.set_momenta(atoms.get_momenta() * np.exp(-dt * self.xi))
+        self.xi += half_step_over_mass * (2.0 * atoms.get_kinetic_energy() - self.thermal_energy)
+
+    def step(self, forces=None):
+        self._thermostat_step(0.5 * self.dt)
+        forces = super().step(forces)
+        self._thermostat_step(0.5 * self.dt)
+        return forces
+
+    def thermostat_potential_energy(self) -> float:
+        return self.thermal_energy * self.eta
+
+    def thermostat_kinetic_energy(self) -> float:
+        return 0.5 * self.mass * self.xi**2
+
+
+class _ConstantVelocity(MolecularDynamics):
+    """Advance positions with the supplied momenta, without force kicks."""
+
+    def step(self):
+        atoms = self.atoms
+        atoms.set_positions(atoms.get_positions() + self.dt * atoms.get_velocities())
 
 
 def _thermalize_momenta(atoms, temperature: float) -> None:
@@ -54,7 +131,8 @@ def _thermalize_momenta(atoms, temperature: float) -> None:
     velocity, _, rank, _ = np.linalg.lstsq(shifts.sum(axis=1).T, total, rcond=None)
     # A single mobile atom (or an equivalent constraint) has no internal
     # thermal motion to preserve if every remaining degree is removed.
-    if atoms.get_number_of_degrees_of_freedom() > rank:
+    ndof = _degrees_of_freedom_or_none(atoms)
+    if ndof is None or ndof > rank:
         initial_energy = atoms.get_kinetic_energy()
         atoms.set_momenta(momenta - np.einsum("i,ijk->jk", velocity, shifts))
         remaining_energy = atoms.get_kinetic_energy()
@@ -62,7 +140,7 @@ def _thermalize_momenta(atoms, temperature: float) -> None:
             atoms.set_momenta(atoms.get_momenta() * np.sqrt(initial_energy / remaining_energy))
 
 
-def _rescale_velocities(atoms, target_temperature: float) -> None:
+def _rescale_velocities(atoms, target_temperature: float, *, ndof: int | None = None) -> None:
     """Scale velocities so that kinetic temperature approaches target."""
 
     root = _root()
@@ -75,7 +153,9 @@ def _rescale_velocities(atoms, target_temperature: float) -> None:
             atoms.set_velocities(velocities * 0.0)
         return
 
-    ndof = getattr(atoms, "get_number_of_degrees_of_freedom", lambda: 0)()
+    use_ase_dof = ndof is None
+    if use_ase_dof:
+        ndof = atoms.get_number_of_degrees_of_freedom()
     if ndof <= 0:
         root._thermalize_momenta(atoms, target_temperature)
         return
@@ -83,11 +163,12 @@ def _rescale_velocities(atoms, target_temperature: float) -> None:
     kinetic_energy = atoms.get_kinetic_energy()
     if kinetic_energy <= 0:
         root._thermalize_momenta(atoms, target_temperature)
-        return
+        if use_ase_dof:
+            return
+        kinetic_energy = atoms.get_kinetic_energy()
 
     current_temperature = 2.0 * kinetic_energy / (ndof * root.units.kB)
     if current_temperature <= 0:
-        root._thermalize_momenta(atoms, target_temperature)
         return
 
     scaling = (target_temperature / current_temperature) ** 0.5
@@ -125,36 +206,23 @@ _MIN_TDAMP_FS = 1e-6
 def _warn_if_thermostat_coupling_is_stiff(
     tdamp_fs: float, timestep: float, *, source: str
 ) -> None:
-    """Say out loud when the resolved NHC damping time is near the timestep.
-
-    ``SMASS`` is read here as an ABSOLUTE damping time in femtoseconds, while
-    VASP's SMASS is a Nose MASS -- the two are not interchangeable, and no
-    document stated the unit (its siblings NHC_PERIOD and CSVR_PERIOD do). An
-    ordinary VASP value such as ``SMASS=1.0`` therefore becomes a 1 fs damping
-    time: with ``POTIM=2`` that is a thermostat ~200x stiffer than VPMDK's own
-    omitted-SMASS default, which pins the temperature instead of sampling the
-    canonical ensemble and can make the ASE chain integrator blow up to NaN.
-
-    This WARNS rather than rejecting: whether the integration survives depends on
-    the cell, the temperature and the drawn velocities (measured: tdamp = POTIM
-    completes for some systems and NaNs for others), so a hard rule would reject
-    runs that currently complete. Converting SMASS from VASP's Nose mass to a
-    damping time is deliberately NOT done here -- that needs VASP's own Q
-    definition, which cannot be verified offline, and silently redefining the tag
-    would change results for anyone already using it.
-    """
+    """Warn about stiff coupling in the ASE chain used by MDALGO=4 and the API."""
 
     if timestep <= 0 or tdamp_fs <= 0:
         return
     if tdamp_fs >= _STIFF_TDAMP_POTIM_RATIO * timestep:
         return
+    units_hint = (
+        " The Python API's smass argument sets the damping time in fs."
+        if source == "SMASS"
+        else " NHC_PERIOD sets the damping time in MD steps."
+    )
     print(
         f"Warning: {source} sets the Nose-Hoover damping time to {tdamp_fs:g} fs, "
         f"only {tdamp_fs / timestep:g}x POTIM={timestep:g} fs (VPMDK's default is "
         "100x POTIM). Such strong coupling pins the temperature instead of "
-        "sampling the canonical ensemble and can diverge. Note SMASS is read as "
-        "a damping time in fs, not as VASP's Nose mass; NHC_PERIOD sets it in MD "
-        "steps."
+        "sampling the canonical ensemble and can diverge."
+        f"{units_hint}"
     )
 
 
@@ -315,19 +383,6 @@ def _set_nose_hoover_chain_temperature(dyn, atoms, target_temperature: float) ->
             "_thermostat._Q is not a mutable thermostat-mass array."
         )
 
-    # Deliberately NO velocity rescaling here. Retargeting the chain (_kT and the
-    # thermostat masses) is the whole ramp: the chain then drives the system to
-    # the new temperature over its own damping time, which is what a Nose-Hoover
-    # ramp means. Rescaling the velocities on top of it -- once per ionic step,
-    # since execute_md calls this after EVERY step of a TEBEG->TEEND run --
-    # replaced the canonical ensemble with an ISOKINETIC trajectory: measured
-    # temperature spread collapsed from 85.3 K to 12.3 K and it pumped in energy
-    # that neither the Nose SP/SK terms nor Bussi's transferred_energy account
-    # for, so the total energy the previous rounds made conserved drifted 2.37 eV
-    # over 150 steps instead of 0.0013 eV. Every property read off canonical
-    # fluctuations (heat capacity, RDF broadening, velocity autocorrelation) was
-    # wrong, with exit 0 and MDALGO=2 still recorded in OUTCAR/vasprun.
-
 
 def _select_md_dynamics(
     atoms,
@@ -342,9 +397,8 @@ def _select_md_dynamics(
     root = _root()
     # Measured per integrator in ase 3.29 with real velocities (POTIM reaches the
     # thermostats both directly as dt and through _estimate_tdamp = 100*POTIM):
-    #   POTIM = 0: MDALGO 1/2/3/4 produce nan positions with NO exception, and 5
-    #              raises ZeroDivisionError -- every thermostat mass Q collapses to
-    #              zero. MDALGO 0 (plain NVE) simply does not move and completes.
+    #   POTIM = 0: ASE Andersen, Langevin, and Nose-Hoover chain can produce
+    #              NaN positions. CSVR raises ZeroDivisionError. NVE stays still.
     #   POTIM < 0: only MDALGO 3 breaks (UFuncTypeError from a complex sqrt); the
     #              others integrate backwards in time and complete.
     # Reject exactly what breaks: anything that merely completes today keeps doing
@@ -364,15 +418,8 @@ def _select_md_dynamics(
         )
     timestep_ase = timestep * root.units.fs
 
-    # A TEBEG->TEEND ramp retargets the THERMOSTAT; it does not rescale the
-    # velocities. execute_md calls the updater after every ionic step of a ramp,
-    # so a rescale there pins the instantaneous kinetic temperature to the ramp
-    # line and turns a requested Nose-Hoover / Langevin / Andersen / CSVR run
-    # into an isokinetic one (measured: temperature spread 85.3 K -> 12.3 K,
-    # conserved-energy drift 0.0013 eV -> 2.37 eV over 150 steps) while
-    # OUTCAR/vasprun still report the requested MDALGO. Only MDALGO=0 keeps
-    # rescaling: for plain NVE there is no thermostat to retarget, so rescaling
-    # IS the ramp.
+    # Thermostatted ramps retarget the driver and preserve thermal fluctuations.
+    # Only a Python API NVE ramp uses this velocity rescaling callback.
     def default_update(temp: float) -> None:
         root._rescale_velocities(atoms, temp)
 
@@ -426,17 +473,14 @@ def _select_md_dynamics(
                 "ANDERSEN_PROB = 0.0 for that behavior."
             )
         andersen_prob = float(thermostat_params.get("ANDERSEN_PROB", 0.1))
-        # ASE's Andersen keeps fixcm=True: the total momentum is zeroed every
-        # step, so only 3N-3 kinetic degrees of freedom are populated -- but
-        # the OSZICAR/stdout temperature divides by all 3N (no FixCom
-        # constraint is registered), so the reported T reads (3N-3)/3N of
-        # TEBEG (-25% for 4 atoms; measured 225 K for TEBEG=300). The sampled
-        # ensemble itself is at TEBEG and real VASP reports over its DOF =
-        # 3N-3, so the NUMBER is a disclosed convention divergence
-        # (warn-don't-change, the POMASS/LCLIMB precedent): rescaling the
-        # reported value would silently change every existing OSZICAR.
         atom_count = len(atoms)
-        if atom_count > 0:
+        constrained = bool(atoms.constraints)
+        if constrained:
+            print(
+                "MDALGO=1 (Andersen) with atomic constraints leaves center-of-mass "
+                "motion free and reports temperature over the movable degrees of freedom."
+            )
+        elif atom_count > 0:
             print(
                 "Warning: MDALGO=1 (Andersen) freezes the center of mass, but "
                 "the reported temperature divides by all 3N degrees of "
@@ -450,11 +494,14 @@ def _select_md_dynamics(
             timestep_ase,
             temperature_K=initial_temperature,
             andersen_prob=andersen_prob,
+            fixcm=not constrained,
             logfile=None,
         )
 
         return dyn, make_update(dyn)
 
+    # Here 2 selects the Python API's named thermostat. INCAR 2 is resolved by
+    # _incar_md_method before driver selection. Both API modes use the ASE chain.
     if mdalgo in (2, 4) and root.NoseHooverChainNVT is not None:
         if initial_temperature <= 0:
             # TEBEG=0 (or any non-positive initial temperature) is bad INCAR input,
@@ -506,12 +553,13 @@ def _select_md_dynamics(
             # honors constraints, this combination must be an explicit input
             # error, not a silently wrong trajectory.
             raise root.UnsupportedInputError(
-                "MDALGO=2/4 (Nose-Hoover chain) does not support constrained "
+                "The ASE Nose-Hoover chain (INCAR MDALGO=4 or the named Python API thermostat) "
+                "does not support constrained "
                 "atoms (POSCAR selective dynamics): ASE's integrator keeps "
                 "internal momenta that ignore the constraints, which distorts "
                 "the sampled temperature far below TEBEG. Remove the "
                 "selective-dynamics flags or use MDALGO=1 (Andersen), "
-                "MDALGO=3 (Langevin), or MDALGO=5 (CSVR), which handle "
+                "MDALGO=2 with SMASS >= 0, MDALGO=3 (Langevin), or MDALGO=5 (CSVR), which handle "
                 "constraints correctly."
             )
         dyn = root.NoseHooverChainNVT(
@@ -554,26 +602,13 @@ def _select_md_dynamics(
                 "LANGEVIN_GAMMA must not be negative; a negative friction makes the "
                 f"Langevin thermostat produce nan velocities. Got {float(gamma):g}."
             )
-        if len(atoms) < 2:
-            # ase.md.langevin's fixcm=True default computes
-            # sqrt(natoms/(natoms - 1)): for a single atom that is a
-            # ZeroDivisionError on the first step, classified retryable
-            # exit 2 for a fixed property of the input (one-shot exits 1 on
-            # the identical tree). Removing the COM of one atom would freeze
-            # it anyway, so no 1-atom Langevin run is meaningful; MDALGO
-            # 0/1/2/4/5 all handle a single atom fine (measured).
-            raise root.WorkdirInputError(
-                "MDALGO=3 (Langevin) requires at least two atoms: ASE's "
-                "integrator removes the center-of-mass motion and divides "
-                "by N-1, which is a division by zero for a single atom. "
-                "Use another MDALGO or a supercell."
-            )
         friction = (float(gamma) / 1000.0) / root.units.fs
         dyn = root.Langevin(
             atoms,
             timestep_ase,
             temperature_K=initial_temperature,
             friction=friction,
+            fixcm=False,
             logfile=None,
         )
 
@@ -654,9 +689,11 @@ def run_md(
             thermostat="nve",
             temperature_end=teend,
             thermostat_kwargs=dict(thermostat_params or {}),
-            smass=smass,
+            initialize_velocities=initial_velocities is None,
             compat=VaspMDConfig(
-                isif=isif, mdalgo=mdalgo, use_initial_velocities=initial_velocities is not None,
+                isif=isif, mdalgo=mdalgo,
+                incar_smass=smass if smass is not None else -3.0,
+                incar_smass_explicit=smass is not None,
             ),
         ),
         observer=[VaspCompatObserver(), PrintProgressObserver()],

@@ -128,8 +128,14 @@ backend = vpmdk.BackendConfig(mlp="CHGNET", device="cpu")
 
 result = vpmdk.single_point(atoms, backend)
 relaxed = vpmdk.relax(atoms, backend, steps=200, fmax=0.02)
-trajectory = vpmdk.md(atoms, backend, temperature=300, steps=100)
+md_result = vpmdk.md(atoms, backend, temperature=300, steps=100, thermostat="langevin")
 ```
+
+Omitting `thermostat` selects NVE, where `temperature` sets only newly
+initialized velocities.
+The 100-step example shows how to call the API, and a run from a relaxed
+structure can stay below the target temperature until it has equilibrated over
+several inverse friction times (1 ps each at the default Langevin friction).
 
 The Python API does not write VASP compatibility files by default. See the
 [Python API guide](https://klxuyfk.github.io/VPMDK/user-guide/python-api/) and
@@ -141,7 +147,7 @@ For batches that repeatedly use the same model, POSIX systems can keep one
 calculator resident in CPU or GPU memory:
 
 ```bash
-vpmdk serve --dir ./model_config --daemon
+vpmdk serve --dir ./model_config --daemon --idle-timeout 3600
 vpmdk run --dir ./calc
 vpmdk stop
 ```
@@ -160,6 +166,13 @@ automated or shared-system workflow.
 - [Backend reference](https://klxuyfk.github.io/VPMDK/reference/backends/)
 - [Runnable examples](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md)
 - [Report a bug](https://github.com/klxuyfk/VPMDK/issues/new/choose)
+
+## About the name
+
+VPMDK stands for *VASP-Protocol Machine-learning Dynamics Kit*. The name comes
+from “VasP-MoDoKi”. In Japanese, *modoki* (もどき) describes something that looks
+like the real thing but is not. VPMDK works with VASP-style files, but it is
+not VASP.
 
 ## Citation
 

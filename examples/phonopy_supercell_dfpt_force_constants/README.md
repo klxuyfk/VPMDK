@@ -15,16 +15,24 @@ example is useful when you want the same file-level workflow as the phonopy
 VASP-DFPT recipe: primitive input, phonopy supercell generation, a complete
 supercell calculation, and `FORCE_CONSTANTS` extraction from `vasprun.xml`.
 
+Use `orb-v3-conservative-inf-omat` for phonons, elastic constants, and finite
+differences with small displacements. It uses up to 120 neighbors within 6 Å.
+VPMDK's default, `orb-v3-conservative-20-omat`, caps the neighborhood at 20 and
+can truncate a coordination shell, producing spurious imaginary modes in Si.
+Keep the downloaded filename so VPMDK selects the architecture from `MODEL`.
+
 Run from the repository root:
 
 ```bash
-./examples/phonopy_supercell_dfpt_force_constants/run.sh
+ORB_MODEL_PATH=/path/to/orb-v3-conservative-inf-omat-20250404.ckpt \
+  ./examples/phonopy_supercell_dfpt_force_constants/run.sh
 ```
 
 You can override the supercell size:
 
 ```bash
-PHONOPY_DIM="3 3 3" ./examples/phonopy_supercell_dfpt_force_constants/run.sh
+ORB_MODEL_PATH=/path/to/orb-v3-conservative-inf-omat-20250404.ckpt \
+  PHONOPY_DIM="3 3 3" ./examples/phonopy_supercell_dfpt_force_constants/run.sh
 ```
 
 Results are copied to `output/`:
@@ -45,5 +53,5 @@ Prerequisites:
 - VPMDK importable from this checkout or installed in the active environment
 - `phonopy` on `PATH`
 - ORB backend dependencies available in the active Python environment
-- `ORB_MODEL_PATH` pointing to an ORB checkpoint
+- `ORB_MODEL_PATH` pointing to the `orb-v3-conservative-inf-omat` checkpoint
 - `PYTHON` may be set explicitly. If omitted, the script uses `python`.

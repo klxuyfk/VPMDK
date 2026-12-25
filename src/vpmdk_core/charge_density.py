@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+from argparse import Namespace
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from ase import Atoms
 from ase.calculators.vasp import VaspChargeDensity
 
+from .deepcdp_runner import _load_metadata, _required_density_settings
+from .deepcdp_runner import _resolve_config as _resolve_deepcdp_config
 from .models import ChargeDensityResult
 
 
@@ -98,6 +103,7 @@ _DEEPCDP_OPTION_TAGS = frozenset(
         "CHARGE_DEEPCDP_NMAX",
         "CHARGE_DEEPCDP_LMAX",
         "CHARGE_DEEPCDP_SIGMA",
+        "CHARGE_DEEPCDP_DENSITY_UNIT",
         "CHARGE_DEEPCDP_PERIODIC",
         "CHARGE_DEEPCDP_ACTIVATION",
     }
@@ -471,6 +477,8 @@ def _charge_density_options_from_bcar(bcar_tags: Mapping[str, Any]) -> dict[str,
     soap_sigma = bcar_tags.get("CHARGE_DEEPCDP_SIGMA")
     if soap_sigma is not None:
         options["soap_sigma"] = _coerce_float(soap_sigma, key="CHARGE_DEEPCDP_SIGMA")
+    if "CHARGE_DEEPCDP_DENSITY_UNIT" in bcar_tags:
+        options["density_unit"] = str(bcar_tags["CHARGE_DEEPCDP_DENSITY_UNIT"])
     if "CHARGE_DEEPCDP_PERIODIC" in bcar_tags:
         options["soap_periodic"] = root._parse_optional_bool_tag(
             dict(bcar_tags),
@@ -602,6 +610,26 @@ def _resolve_charge_metadata_path(
     return None
 
 
+def _preflight_deepcdp_options(options: Mapping[str, Any], atoms: Atoms) -> None:
+    if _normalize_charge_backend_name(options.get("backend")) != "DEEPCDP":
+        return
+    source = _resolve_charge_source_dir(options.get("source_dir"), backend="DEEPCDP")
+    checkpoint = _resolve_deepcdp_checkpoint_path(options.get("model_path"), source)
+    metadata = _resolve_charge_metadata_path(options.get("metadata_path"), checkpoint, backend="DEEPCDP")
+    args = Namespace(
+        density_unit=options.get("density_unit"),
+        species=options.get("charge_species"),
+        activation=options.get("activation"),
+        soap_rcut=options.get("soap_rcut"),
+        soap_nmax=options.get("soap_nmax"),
+        soap_lmax=options.get("soap_lmax"),
+        soap_sigma=options.get("soap_sigma"),
+        soap_periodic=options.get("soap_periodic"),
+        **{f"weighting_{key}": value for key, value in options.get("weighting", {}).items()},
+    )
+    _resolve_deepcdp_config(args, _load_metadata(metadata), atoms)
+
+
 def _resolve_deepdft_model_dir(model_path: str | None, source_dir: str | None) -> str | None:
     resolved = _resolve_charge_model_path(model_path, source_dir, backend="DEEPDFT")
     if not resolved:
@@ -612,10 +640,13 @@ def _resolve_deepdft_model_dir(model_path: str | None, source_dir: str | None) -
     return str(model_dir)
 
 
-def _resolve_deepcdp_checkpoint_path(model_path: str | None, source_dir: str | None) -> str | None:
+def _resolve_deepcdp_checkpoint_path(model_path: str | None, source_dir: str | None) -> str:
     resolved = _resolve_charge_model_path(model_path, source_dir, backend="DEEPCDP")
     if not resolved:
-        return None
+        raise _root().WorkdirInputError(
+            "DeepCDP checkpoint not found. Set CHARGE_MODEL (or VPMDK_CHARGE_MODEL / "
+            "VPMDK_DEEPCDP_MODEL) to a DeepCDP .pt file or directory."
+        )
     checkpoint_path = Path(resolved).expanduser()
     if checkpoint_path.is_file():
         return str(checkpoint_path)
@@ -852,10 +883,11 @@ def _run_deepcdp_backend(
     soap_nmax: int | None = None,
     soap_lmax: int | None = None,
     soap_sigma: float | None = None,
+    density_unit: str | None = None,
     soap_periodic: bool | None = None,
     activation: str | None = None,
     weighting: Mapping[str, Any] | None = None,
-) -> tuple[np.ndarray, np.ndarray | None]:
+) -> tuple[np.ndarray, np.ndarray | None, dict[str, Any]]:
     source_dir = _resolve_charge_source_dir(source_dir, backend="DEEPCDP")
     checkpoint_path = _resolve_deepcdp_checkpoint_path(model_path, source_dir)
     resolved_metadata_path = _resolve_charge_metadata_path(
@@ -864,14 +896,9 @@ def _run_deepcdp_backend(
         backend="DEEPCDP",
     )
     probe_count = _validate_max_probes_per_batch(max_probes_per_batch)
-    if not checkpoint_path:
-        # Same classification as the ChargE3Net missing-checkpoint raise:
-        # permanent configuration error -> input_error, never exit 2.
-        raise _root().WorkdirInputError(
-            "DeepCDP checkpoint not found. Set CHARGE_MODEL (or VPMDK_CHARGE_MODEL / "
-            "VPMDK_DEEPCDP_MODEL) to a DeepCDP .pt file or directory."
-        )
-
+    density_unit, soap_sigma = _required_density_settings(
+        density_unit, soap_sigma, _load_metadata(resolved_metadata_path),
+    )
     runner_path = Path(__file__).with_name("deepcdp_runner.py")
     python_path = _resolve_charge_python(python_executable, backend="DEEPCDP")
 
@@ -897,6 +924,8 @@ def _run_deepcdp_backend(
             str(checkpoint_path),
             "--probe-count",
             str(int(probe_count)),
+            "--density-unit",
+            density_unit,
         ]
         if source_dir:
             command.extend(["--source-dir", str(source_dir)])
@@ -951,7 +980,8 @@ def _run_deepcdp_backend(
             raise RuntimeError(f"DeepCDP prediction failed: {details}")
         with np.load(output_path) as payload:
             density = np.asarray(payload["density"])
-        return density, None
+            config = json.loads(payload["config"].item())
+        return density, None, config
 
 
 def predict_charge_density(
@@ -980,6 +1010,7 @@ def predict_charge_density(
     soap_nmax: int | None = None,
     soap_lmax: int | None = None,
     soap_sigma: float | None = None,
+    density_unit: str | None = None,
     soap_periodic: bool | None = None,
     activation: str | None = None,
     weighting: Mapping[str, Any] | None = None,
@@ -1057,7 +1088,7 @@ def predict_charge_density(
             resolved_model_path,
             backend=backend_name,
         )
-        density, spin_density = _run_deepcdp_backend(
+        density, spin_density, config = _run_deepcdp_backend(
             atoms,
             grid_shape=grid_shape,
             model_path=resolved_model_path,
@@ -1071,27 +1102,26 @@ def predict_charge_density(
             soap_nmax=soap_nmax,
             soap_lmax=soap_lmax,
             soap_sigma=soap_sigma,
+            density_unit=density_unit,
             soap_periodic=soap_periodic,
             activation=activation,
             weighting=weighting,
         )
         model_config = {
-            key: value
-            for key, value in {
-                "probe_count": max_probes_per_batch,
-                "metadata_path": resolved_metadata_path,
-                "charge_species": charge_species,
-                "soap_rcut": soap_rcut,
-                "soap_nmax": soap_nmax,
-                "soap_lmax": soap_lmax,
-                "soap_sigma": soap_sigma,
-                "soap_periodic": soap_periodic,
-                "activation": activation,
-                "weighting": dict(weighting) if weighting else None,
-                "spin_output": False,
-            }.items()
-            if value is not None
+            "probe_count": max_probes_per_batch,
+            "metadata_path": resolved_metadata_path,
+            "charge_species": config["species"],
+            **{f"soap_{key}": config[key] for key in ("rcut", "nmax", "lmax", "sigma", "periodic")},
+            "activation": config["activation"],
+            "weighting": config["weighting"],
+            "density_unit": config["density_unit"],
+            "spin_output": False,
         }
+        print(
+            "DeepCDP SOAP: "
+            + ", ".join(f"{key}={config[key]}" for key in ("species", "rcut", "nmax", "lmax", "sigma", "periodic"))
+            + f", weighting={config['weighting'] or 'none'}. Model density unit: {config['density_unit']}."
+        )
     else:
         raise ValueError(f"Unsupported charge-density backend: {backend_name}")
 
@@ -1167,6 +1197,12 @@ def write_chgcar(
         charge.chgdiff.append(spin_array)
     charge.write(str(path), format="chgcar")
     _rewrite_chgcar_header_precision(path, atoms, coordinate_rows)
+    if Path(path).name != "AECCAR0":
+        with np.errstate(invalid="ignore", over="ignore", divide="ignore"):
+            electron_count = float(np.mean(density_array) * atoms.get_volume())
+        print(f"{Path(path).name}: integrated electron count = {electron_count:.8f}")
+        if not np.isfinite(electron_count) or electron_count <= 0:
+            print("Warning: the integrated electron count is non-finite or non-positive.")
 
 
 def _rewrite_chgcar_header_precision(

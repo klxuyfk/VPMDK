@@ -513,6 +513,7 @@ def run_force_constants(
     atoms.calc = root._resolve_calculator(calculator)
     recorder = root._initialize_vasp_compat_outputs(
         atoms,
+        write_initial_contcar=True,
         ibrion=ibrion,
         potim=potim,
         nfree=nfree if ibrion in {5, 6} else None,

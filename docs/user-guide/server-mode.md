@@ -96,6 +96,14 @@ respective `BCAR`. Prefer absolute paths in batch and scheduler workflows.
 Backend-specific construction tags are listed in the
 [BCAR reference](../reference/bcar-tags.md).
 
+Before loading a local `MODEL`, `vpmdk serve` records its size and
+nanosecond modification time. For a directory, it records the names, sizes,
+and modification times of regular files directly inside it. When this record
+changes, a request with an explicit `MODEL` exits with code 5. A request that
+inherits `MODEL` receives a warning and uses the weights loaded at startup.
+Changing timestamps alone, such as with `touch` or some file copies, can
+trigger this check. The check uses metadata and skips nested files.
+
 The environment belongs to the `serve` process and is not copied from later
 clients. Set CUDA visibility, cache locations, credentials, and backend
 environment variables before starting the server.
@@ -114,6 +122,13 @@ Socket selection uses:
 The default directory is private to the current user. Put custom sockets in a
 user-owned directory with mode `0700`; do not place predictable socket names
 directly in a shared `/tmp`.
+
+On systems that remove `XDG_RUNTIME_DIR` after the last logout, the default
+socket can disappear while the daemon is running. When two successive checks
+find the socket missing or replaced, the server finishes accepted jobs and
+shuts down. To keep a server available after logout, use
+`loginctl enable-linger` where supported or choose a persistent location with
+`--socket`. Set `--idle-timeout` to release the model when the server is idle.
 
 There is no application-level authentication. Anyone who can connect can ask
 the server process to read and write calculation directories using the
@@ -259,6 +274,7 @@ one-shot calculation. Signatures and exceptions are documented in the
 | --- | --- |
 | Cannot connect | Verify the socket selection and inspect the server log. The model may still be loading. |
 | Exit code 5 | Remove request construction tags to inherit, or start a server with the requested configuration. |
+| `MODEL` files changed after startup | Restart the server to use the current weights. To keep using the weights already loaded, omit `MODEL` in the request. |
 | Timeout but GPU remains busy | The accepted job continues. Check `status` and its output directory. |
 | Idle server retains VRAM | Stop it or configure `--idle-timeout`. |
 | Jobs are serial | Start additional servers with separate sockets. |

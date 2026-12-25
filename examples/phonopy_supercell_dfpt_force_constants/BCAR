@@ -1,6 +1,5 @@
 MLP=ORB
-MODEL=PATH_TO_ORB_CHECKPOINT
-ORB_MODEL=orb-v3-conservative-20-omat
+MODEL=orb-v3-conservative-inf-omat-20250404.ckpt
 ORB_PRECISION=float32-high
 ORB_COMPILE=0
 DEVICE=cuda

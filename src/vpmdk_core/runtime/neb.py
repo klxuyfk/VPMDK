@@ -15,6 +15,8 @@ import numpy as np
 from ase.calculators.calculator import Calculator
 
 from ..io.inputs import _read_poscar_velocities
+from ..io.vasp_compat import _write_contcar_snapshot
+from .common import _apply_selective_dynamics_directions
 
 _NEB_IMAGE_DIR_RE = re.compile(r"^\d+$")
 _DEFAULT_VTST_SPRING = -5.0
@@ -326,6 +328,8 @@ def _read_neb_image_atoms(
     *,
     incar=None,
     wrap: bool = False,
+    lattice_constraints: bool = False,
+    andersen: bool = False,
 ):
     """Read a NEB image AND convert it to ASE Atoms, all as input handling.
 
@@ -410,6 +414,8 @@ def _read_neb_image_atoms(
                         "and the neighbour search would exhaust memory. "
                         "Wrap or fix the image POSCAR coordinates."
                     )
+        if lattice_constraints:
+            _apply_selective_dynamics_directions(atoms, andersen=andersen)
         if incar is not None:
             root._apply_initial_magnetization(atoms, incar)
     except root.WorkdirInputError:
@@ -430,6 +436,7 @@ def _build_neb_images(
     potcar_path_abs: str | None,
     calculator=None,
     backend_tags=None,
+    lattice_constraints: bool = True,
 ):
     """Read image structures and attach calculators to the images."""
 
@@ -437,7 +444,7 @@ def _build_neb_images(
     images = []
     for image_dir in image_dirs:
         structure, atoms = _read_neb_image_atoms(
-            image_dir, potcar_path_abs, incar=incar
+            image_dir, potcar_path_abs, incar=incar, lattice_constraints=lattice_constraints,
         )
         root._check_backend_species_coverage(
             atoms, bcar, backend_tags=backend_tags, calculator=calculator
@@ -658,20 +665,9 @@ def _initialize_neb_image_recorders(
                 neb_next_positions=next_positions,
                 pstress_kbar=settings.pstress,
                 nsw_requested=settings.nsw,
+                write_initial_contcar=True,
             )
     return recorders
-
-
-def _evaluate_neb_image_for_output(atoms, *, stress_isif: int | None):
-    """Return real image energy, forces, and optional stress for output."""
-
-    root = _root()
-    potential_energy = float(atoms.get_potential_energy())
-    forces = root._safe_get_forces(atoms)
-    stress_matrix = root._safe_get_stress_matrix(
-        atoms, mode=root._stress_mode_from_isif(stress_isif)
-    )
-    return potential_energy, forces, stress_matrix
 
 
 def _record_neb_band_step(
@@ -681,51 +677,28 @@ def _record_neb_band_step(
     images,
     recorders: dict[str, Any],
     energy_history: dict[str, list[float]],
-    stress_isif: int | None,
+    neb_forces: np.ndarray | None,
 ) -> None:
     """Append one VTST-style ionic step for all images in the band."""
 
     root = _root()
-    image_positions = [np.asarray(image.get_positions(), dtype=float) for image in images]
-    total_images = len(images)
-    for image_index, (image_dir, atoms) in enumerate(zip(image_dirs, images)):
-        potential_energy, forces, stress_matrix = _evaluate_neb_image_for_output(
-            atoms, stress_isif=stress_isif
-        )
-        output_atoms = atoms.copy()
-        calculator_kwargs: Dict[str, Any] = {
-            "energy": potential_energy,
-            "forces": forces,
-        }
-        if stress_matrix is not None:
-            calculator_kwargs["stress"] = root._full_to_voigt_stress(stress_matrix)
-        output_atoms.calc = root.SinglePointCalculator(
-            output_atoms, **calculator_kwargs
-        )
-        prev_positions = image_positions[image_index - 1] if image_index > 0 else None
-        next_positions = (
-            image_positions[image_index + 1]
-            if image_index + 1 < total_images
-            else None
-        )
-        neb_chain = root._estimate_neb_chain_approximation(
-            positions=np.asarray(output_atoms.get_positions(), dtype=float),
-            forces=np.asarray(forces, dtype=float),
-            prev_positions=prev_positions,
-            next_positions=next_positions,
-            cell=np.asarray(output_atoms.get_cell(), dtype=float),
-            pbc=np.asarray(output_atoms.get_pbc(), dtype=bool),
-        )
+    image_positions = [image.get_positions() for image in images]
+    for index, (image_dir, atoms) in enumerate(zip(image_dirs, images)):
+        potential_energy = float(atoms.get_potential_energy())
+        recorder = recorders[image_dir]
+        recorder.neb_prev_positions = image_positions[index - 1] if index else None
+        recorder.neb_next_positions = image_positions[index + 1] if index + 1 < len(images) else None
+        image_forces = neb_forces[index - 1] if neb_forces is not None and 0 < index < len(images) - 1 else None
         with root._working_directory(image_dir):
             root._record_vasp_compat_step(
-                recorders[image_dir],
-                output_atoms,
+                recorder,
+                atoms,
                 step_index=step_index,
                 potential_energy=potential_energy,
                 total_energy=potential_energy,
-                sc_time=0.0,
-                neb_chain=neb_chain,
+                neb_forces=image_forces,
             )
+            _write_contcar_snapshot(atoms)
         energy_history[image_dir].append(potential_energy)
 
 
@@ -741,11 +714,10 @@ def _finalize_neb_image_outputs(
 
     root = _root()
     for image_dir, atoms in zip(image_dirs, images):
-        atoms.wrap()
         with root._working_directory(image_dir):
             root._write_vasprun_xml(recorders[image_dir], atoms)
             root._append_outcar_footer(recorders[image_dir])
-            root._write_vasp_structure("CONTCAR", atoms, direct=True)
+            _write_contcar_snapshot(atoms)
             if write_energy_csv:
                 with open("energy.csv", "w", newline="", encoding="utf-8") as csvfile:
                     writer = csv.writer(csvfile)
@@ -754,7 +726,7 @@ def _finalize_neb_image_outputs(
 
 
 def _collect_neb_image_results(
-    image_dirs: list[str], *, potcar_path: str | None
+    image_dirs: list[str], *, potcar_path: str | None, lattice_constraints: bool = False,
 ):
     """Collect final structures/energies/forces for each NEB image directory."""
 
@@ -767,6 +739,8 @@ def _collect_neb_image_results(
         atoms = root.AseAtomsAdaptor.get_atoms(structure)
         root._apply_vasp_comment_from_structure(atoms, structure)
         atoms.wrap()
+        if lattice_constraints:
+            _apply_selective_dynamics_directions(atoms)
 
         potential_energy = 0.0
         forces = np.zeros((len(atoms), 3), dtype=float)
@@ -800,47 +774,39 @@ def _collect_neb_image_results(
     return results
 
 
-def _write_neb_parent_aggregate_outputs(
-    *,
-    workdir: str,
-    settings,
-    image_results,
-    oszicar_pseudo_scf: bool = False,
-) -> None:
-    """Write parent-level NEB ``OUTCAR``/``OSZICAR``/``vasprun.xml`` summaries."""
-
-    root = _root()
-    if not image_results:
-        return
-
-    first_atoms = image_results[0].atoms.copy()
-    recorder = root._initialize_vasp_compat_outputs(
-        first_atoms,
+def _start_neb_parent_outputs(atoms, settings, oszicar_pseudo_scf: bool):
+    return _root()._initialize_vasp_compat_outputs(
+        atoms,
         ibrion=settings.ibrion,
         isif=settings.stress_isif,
         potim=settings.potim,
         mdalgo=settings.mdalgo if settings.ibrion == 0 else None,
+        smass=(settings.smass if settings.smass is not None else -3.0) if settings.ibrion == 0 else None,
         neb_mode=True,
         write_oszicar_pseudo_scf=oszicar_pseudo_scf,
         pstress_kbar=settings.pstress,
         nsw_requested=settings.nsw,
     )
-    image_positions = [np.asarray(image.atoms.get_positions(), dtype=float) for image in image_results]
-    for image_index, image in enumerate(image_results):
-        step_index = image_index + 1
+
+
+def _write_neb_parent_aggregate_outputs(
+    *,
+    image_results,
+    recorder,
+    neb_converged: bool | None = None,
+    neb_forces: np.ndarray | None = None,
+) -> None:
+    """Write parent-level NEB summaries from the final step of each image."""
+
+    root = _root()
+    if not image_results:
+        return
+
+    image_positions = [image.atoms.get_positions() for image in image_results]
+    for index, image in enumerate(image_results):
         atoms_step = image.atoms.copy()
-        prev_positions = image_positions[image_index - 1] if image_index > 0 else None
-        next_positions = (
-            image_positions[image_index + 1] if image_index + 1 < len(image_positions) else None
-        )
-        neb_chain = root._estimate_neb_chain_approximation(
-            positions=np.asarray(atoms_step.get_positions(), dtype=float),
-            forces=np.asarray(image.forces, dtype=float),
-            prev_positions=prev_positions,
-            next_positions=next_positions,
-            cell=np.asarray(atoms_step.get_cell(), dtype=float),
-            pbc=np.asarray(atoms_step.get_pbc(), dtype=bool),
-        )
+        recorder.neb_prev_positions = image_positions[index - 1] if index else None
+        recorder.neb_next_positions = image_positions[index + 1] if index + 1 < len(image_results) else None
         calculator_kwargs: Dict[str, Any] = {
             "energy": image.potential_energy,
             "forces": image.forces,
@@ -848,18 +814,17 @@ def _write_neb_parent_aggregate_outputs(
         if image.stress is not None:
             calculator_kwargs["stress"] = root._full_to_voigt_stress(np.asarray(image.stress, dtype=float))
         atoms_step.calc = root.SinglePointCalculator(atoms_step, **calculator_kwargs)
+        image_forces = neb_forces[index - 1] if neb_forces is not None and 0 < index < len(image_results) - 1 else None
         root._record_vasp_compat_step(
             recorder,
             atoms_step,
-            step_index=step_index,
+            step_index=index + 1,
             potential_energy=image.potential_energy,
             total_energy=image.potential_energy,
-            sc_time=0.0,
-            neb_chain=neb_chain,
+            neb_forces=image_forces,
         )
 
-    final_atoms = image_results[-1].atoms.copy()
-    root._write_vasprun_xml(recorder, final_atoms)
+    root._write_vasprun_xml(recorder, image_results[-1].atoms, neb_converged=neb_converged)
     root._append_outcar_footer(recorder)
 
 
@@ -929,7 +894,7 @@ def _run_ase_neb_relaxation(
     oszicar_pseudo_scf: bool,
     calculator=None,
     backend_tags=None,
-) -> None:
+):
     """Run a spring-coupled ASE NEB optimization for VTST-style inputs."""
 
     root = _root()
@@ -958,10 +923,9 @@ def _run_ase_neb_relaxation(
         potcar_path_abs=potcar_path_abs,
         calculator=calculator,
         backend_tags=backend_tags,
+        lattice_constraints=settings.ibrion in {1, 2, 3},
     )
     _validate_neb_path(images)
-    with root._working_directory(workdir_abs):
-        neb_method = _select_neb_method(images)
     spring_constant = root._parse_neb_spring_constant(incar)
     raw_lclimb = getattr(incar, "get", lambda *_: None)("LCLIMB")
     climb = root._is_truthy_flag(raw_lclimb)
@@ -981,6 +945,19 @@ def _run_ase_neb_relaxation(
     optimizer_cls, optimizer_name = root._select_neb_optimizer(incar, settings.ibrion)
     fmax = _neb_force_limit(settings)
 
+    for directory in [workdir_abs, *image_dirs]:
+        for name in ("OUTCAR", "OSZICAR", "vasprun.xml", "CONTCAR"):
+            root._require_writable_artifact_path(os.path.join(directory, name))
+    with root._working_directory(workdir_abs):
+        parent_recorder = _start_neb_parent_outputs(images[0], settings, oszicar_pseudo_scf)
+    recorders = _initialize_neb_image_recorders(
+        image_dirs=image_dirs,
+        images=images,
+        settings=settings,
+        oszicar_pseudo_scf=oszicar_pseudo_scf,
+    )
+    with root._working_directory(workdir_abs):
+        neb_method = _select_neb_method(images)
     neb = _construct_ase_neb(
         images=images,
         spring_constant=spring_constant,
@@ -988,14 +965,20 @@ def _run_ase_neb_relaxation(
         method=neb_method,
         calculator=calculator,
     )
-    recorders = _initialize_neb_image_recorders(
-        image_dirs=image_dirs,
-        images=images,
-        settings=settings,
-        oszicar_pseudo_scf=oszicar_pseudo_scf,
-    )
     energy_history = {image_dir: [] for image_dir in image_dirs}
     step_count = 0
+    neb_forces = None
+    get_forces = neb.get_forces
+
+    def capture_forces(*args, **kwargs):
+        nonlocal neb_forces
+        forces = get_forces(*args, **kwargs)
+        neb_forces = np.asarray(forces).reshape(len(images) - 2, len(images[0]), 3).copy()
+        return forces
+
+    # ASE evaluates the gradient before calling optimizer observers. Capture
+    # that array from the actual call rather than evaluating NEB again here.
+    neb.get_forces = capture_forces
 
     def record_step() -> None:
         nonlocal step_count
@@ -1006,7 +989,7 @@ def _run_ase_neb_relaxation(
             images=images,
             recorders=recorders,
             energy_history=energy_history,
-            stress_isif=settings.stress_isif,
+            neb_forces=neb_forces,
         )
 
     print(
@@ -1033,6 +1016,7 @@ def _run_ase_neb_relaxation(
         print(f"NEB converged in {step_count} ionic steps (fmax <= {fmax:g}).")
     else:
         print(f"NEB stopped after {step_count} ionic steps (NSW={settings.nsw}).")
+    return parent_recorder, converged, neb_forces
 
 
 def run_neb_images(
@@ -1060,6 +1044,12 @@ def run_neb_images(
         potcar_path=potcar_path_abs or os.path.join(workdir_abs, "POTCAR"),
     )
     image_dirs = root._discover_neb_image_directories(workdir_abs)
+    if image_dirs and settings.nsw > 0 and settings.ibrion > 3:
+        raise root.UnsupportedInputError(
+            f"IBRION={settings.ibrion} is not supported for NEB with NSW>0. "
+            "Use a negative IBRION for single points, 0 for independent image MD, "
+            "or 1, 2, or 3 for band optimization."
+        )
     if len(image_dirs) < 2:
         # The numbered-directory layout is user input, so a missing/insufficient
         # layout is invalid input (exit 1 / input_error), not a calc failure.
@@ -1078,6 +1068,7 @@ def run_neb_images(
 
     root._reject_unsupported_vtst_modes(incar)
 
+    parent_recorder = neb_converged = neb_forces = None
     with root._active_pseudo_scf_settings(pseudo_scf_settings), root._active_vasp_input_paths(input_paths):
         if settings.nsw > 0 and settings.ibrion > 0:
             if len(image_dirs) < 3:
@@ -1088,7 +1079,7 @@ def run_neb_images(
                     "directories: initial, one moving image, and final "
                     "(for example 00, 01, 02)."
                 )
-            _run_ase_neb_relaxation(
+            parent_recorder, neb_converged, neb_forces = _run_ase_neb_relaxation(
                 image_dirs=image_dirs,
                 workdir_abs=workdir_abs,
                 incar=incar,
@@ -1102,13 +1093,15 @@ def run_neb_images(
             )
         else:
             total_images = len(image_dirs)
+            md_image = settings.ibrion == 0 and settings.nsw > 0
             reference_images: list[Any] = []
             image_reference_positions: list[np.ndarray] = []
             for image_dir in image_dirs:
-                _, image_atoms = _read_neb_image_atoms(
-                    image_dir, potcar_path_abs, wrap=True
+                structure, image_atoms = _read_neb_image_atoms(
+                    image_dir, potcar_path_abs, incar=incar, wrap=True,
+                    lattice_constraints=md_image, andersen=md_image and settings.mdalgo == 1,
                 )
-                reference_images.append(image_atoms)
+                reference_images.append((structure, image_atoms))
                 image_reference_positions.append(np.asarray(image_atoms.get_positions(), dtype=float))
 
             # Reject an inconsistent band BEFORE running any image, with exactly
@@ -1120,15 +1113,13 @@ def run_neb_images(
             # Duplicate adjacent geometries are NOT rejected here: they are a
             # legitimate single-point/MD input that simply yields zero projections.
             _validate_neb_band_consistency(
-                reference_images, require_common_cell=False
+                [atoms for _, atoms in reference_images], require_common_cell=False
             )
             _validate_neb_image_shapes(image_reference_positions)
 
             for image_index, image_dir in enumerate(image_dirs, start=1):
                 image_name = os.path.basename(image_dir)
-                structure, atoms = _read_neb_image_atoms(
-                    image_dir, potcar_path_abs, incar=incar, wrap=True
-                )
+                structure, atoms = reference_images[image_index - 1]
                 root._check_backend_species_coverage(
                     atoms, bcar, backend_tags=backend_tags, calculator=calculator
                 )
@@ -1197,10 +1188,15 @@ def run_neb_images(
                             initial_velocities=initial_velocities,
                         )
         with root._working_directory(workdir_abs):
-            image_results = root._collect_neb_image_results(image_dirs, potcar_path=potcar_path_abs)
+            image_results = root._collect_neb_image_results(
+                image_dirs, potcar_path=potcar_path_abs,
+                lattice_constraints=settings.nsw > 0 and settings.ibrion in {0, 1, 2, 3},
+            )
+            if parent_recorder is None and image_results:
+                parent_recorder = _start_neb_parent_outputs(image_results[0].atoms, settings, oszicar_pseudo_scf)
             root._write_neb_parent_aggregate_outputs(
-                workdir=workdir_abs,
-                settings=settings,
                 image_results=image_results,
-                oszicar_pseudo_scf=oszicar_pseudo_scf,
+                recorder=parent_recorder,
+                neb_converged=neb_converged,
+                neb_forces=neb_forces,
             )

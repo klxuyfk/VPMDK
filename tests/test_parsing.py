@@ -12,6 +12,39 @@ from pymatgen.io.vasp import Incar
 import vpmdk
 
 
+def test_incar_normalizes_bom_comments_and_uses_first_assignment(tmp_path, capsys):
+    from vpmdk_core.settings.incar import _raw_incar_assignments
+
+    path = tmp_path / "INCAR"
+    path.write_text("\ufeffIBRION=2\nNSW=4; nsw=7; NSW=4\nLCLIMB= \\\nT ! climbing\n!PSTRESS=100; ISIF=3\n")
+    incar = vpmdk._load_incar(str(path))
+    assert int(incar["IBRION"]) == 2
+    assert int(incar["NSW"]) == 4
+    assert vpmdk._is_truthy_flag(incar["LCLIMB"])
+    assert not {"PSTRESS", "ISIF"} & set(incar)
+    assert _raw_incar_assignments(str(path))["NSW"] == "4"
+    assert capsys.readouterr().out.splitlines() == ["Warning: duplicate INCAR tag NSW. Using '4', ignoring '7'."]
+
+
+def test_bcar_missing_equals_identifies_known_and_unknown_tags(tmp_path, capsys):
+    path = tmp_path / "BCAR"
+    path.write_text("# header\nloose prose\nMLP: MACE\n")
+    with pytest.raises(ValueError, match=r"BCAR line 3: 'MLP: MACE'.*MLP=value"):
+        vpmdk.parse_key_value_file(str(path))
+    assert "BCAR line 2: 'loose prose'" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value,expected", [(".TRUE.", True), ("T", True), ("F", False), (".FALSE.", False)])
+def test_bcar_output_booleans_use_shared_parser(value, expected):
+    for key, parser in [("WRITE_CHGCAR", vpmdk._should_write_chgcar),
+                        ("WRITE_LAMMPS_TRAJ", vpmdk._should_write_lammps_trajectory),
+                        ("WRITE_PSEUDO_SCF", vpmdk._should_write_pseudo_scf),
+                        ("WRITE_ENERGY_CSV", vpmdk._should_write_energy_csv)]:
+        assert parser({key: value}) is expected
+        with pytest.raises(ValueError, match=key):
+            parser({key: "unknown"})
+
+
 @pytest.mark.parametrize("error_type", [AttributeError, TypeError, ValueError])
 @pytest.mark.parametrize(
     "text, tag, value",
@@ -29,10 +62,10 @@ def test_load_incar_diagnoses_legacy_numeric_parser_errors(
     path.write_text(text)
     parser_error = error_type("internal numeric conversion failed")
 
-    def fail_parse(path):
+    def fail_parse(text):
         raise parser_error
 
-    monkeypatch.setattr(incar_module.Incar, "from_file", fail_parse)
+    monkeypatch.setattr(incar_module.Incar, "from_str", fail_parse)
     with pytest.raises(ValueError, match=f"{tag}.*{value}") as excinfo:
         vpmdk._load_incar(str(path))
     assert excinfo.value.__cause__ is parser_error
@@ -51,10 +84,10 @@ def test_load_incar_preserves_unrelated_parser_errors(
     path.write_text(text)
     parser_error = ValueError("unrelated parser failure")
 
-    def fail_parse(path):
+    def fail_parse(text):
         raise parser_error
 
-    monkeypatch.setattr(incar_module.Incar, "from_file", fail_parse)
+    monkeypatch.setattr(incar_module.Incar, "from_str", fail_parse)
     with pytest.raises(ValueError) as excinfo:
         vpmdk._load_incar(str(path))
     assert excinfo.value is parser_error
@@ -1225,3 +1258,73 @@ def test_quoted_continuation_value_closed_on_its_own_line_is_unwrapped(tmp_path)
     # BOTH must be accepted: the defect under test is the false rejection.
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "NSW: 2" in completed.stdout, completed.stdout
+
+
+@pytest.mark.parametrize("separator", ["\n", "; "])
+def test_incar_empty_assignment_does_not_win(tmp_path, capsys, separator):
+    from vpmdk_core.settings.incar import _raw_incar_assignments
+
+    path = tmp_path / "INCAR"
+    path.write_text(f"NSW ={separator}NSW = 3\n")
+    assert int(vpmdk._load_incar(str(path))["NSW"]) == 3
+    assert _raw_incar_assignments(str(path))["NSW"] == "3"
+    warning, = capsys.readouterr().out.splitlines()
+    assert "empty" in warning and "NSW" in warning
+
+
+@pytest.mark.parametrize("prefix", ["Max steps ", "- ", "%", "//"])
+def test_incar_ignores_assignments_with_a_non_tag_prefix(tmp_path, capsys, prefix):
+    from vpmdk_core.settings.incar import _raw_incar_assignments
+
+    path = tmp_path / "INCAR"
+    path.write_text(f"IBRION=2; {prefix}NSW = 9\nNSW = 2\n")
+    incar = vpmdk._load_incar(str(path))
+    assert int(incar["IBRION"]) == 2
+    assert int(incar["NSW"]) == 2
+    assert _raw_incar_assignments(str(path))["NSW"] == "2"
+    warning, = capsys.readouterr().out.splitlines()
+    assert prefix.strip() in warning
+
+
+def test_incar_continuation_only_joins_the_following_blank_line(tmp_path):
+    path = tmp_path / "INCAR"
+    path.write_text("NSW = 3 \\\n\nIBRION = 2\n")
+    incar = vpmdk._load_incar(str(path))
+    assert int(incar["NSW"]) == 3
+    assert int(incar["IBRION"]) == 2
+
+
+def test_input_warnings_are_ascii(tmp_path, capsys):
+    incar = tmp_path / "INCAR"
+    incar.write_text("SYSTEM = Caf\u00e9; SYSTEM = Cr\u00e8me; %\u00e9 NSW=9\n", encoding="utf-8")
+    vpmdk._load_incar(str(incar))
+    bcar = tmp_path / "BCAR"
+    bcar.write_text("d\u00e9finition\n", encoding="utf-8")
+    vpmdk.parse_key_value_file(str(bcar))
+    output = capsys.readouterr().out
+    assert output.isascii()
+    assert len(output.splitlines()) == 3
+
+
+@pytest.mark.parametrize("key", [
+    "WRITE_AECCAR0", "WRITE_CHGCAR", "WRITE_LAMMPS_TRAJ", "WRITE_PSEUDO_SCF", "WRITE_ENERGY_CSV",
+])
+def test_empty_bcar_output_flag_is_omitted(key):
+    from vpmdk_core.settings.incar import _bcar_output_flag
+
+    assert not _bcar_output_flag({key: " "}, key)
+
+
+@pytest.mark.parametrize(("primary", "expected"), [("", True), (" \t", True), ("0", False)])
+def test_pseudo_scf_uses_legacy_alias_when_primary_is_blank(primary, expected):
+    assert vpmdk._should_write_pseudo_scf({
+        "WRITE_PSEUDO_SCF": primary, "WRITE_OSZICAR_PSEUDO_SCF": "1",
+    }) is expected
+
+
+@pytest.mark.parametrize("indent", ["\u3000", "\u00a0"])
+def test_incar_ignored_assignment_warning_shows_non_ascii_indentation(tmp_path, capsys, indent):
+    path = tmp_path / "INCAR"
+    path.write_text(f"{indent}NSW=9\nNSW=2\n", encoding="utf-8")
+    assert int(vpmdk._load_incar(str(path))["NSW"]) == 2
+    assert ascii(f"{indent}NSW=9") in capsys.readouterr().out

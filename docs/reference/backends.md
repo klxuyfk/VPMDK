@@ -43,7 +43,7 @@ is also an error.
 | `ILMLIP` | `ilmlip` / `ilmlip.load_calculator` | upstream name or local checkpoint | upstream loader default | `DEVICE`; PolyForm-Noncommercial-1.0.0 for code and weights. Commercial use requires a separate upstream license. See [ILMlip](#ilmlip). |
 | `NEQUIP` | `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
 | `ALLEGRO` | `allegro` + `nequip` / `NequIPCalculator` | required local deployed or compiled model file | none | `MODEL` required |
-| `ORB` | `orb-models` / `ORBCalculator` | optional local weights path plus optional ORB model key | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` (default: off) |
+| `ORB` | `orb-models` / `ORBCalculator` | local weights path or URL with a recognized filename or explicit `ORB_MODEL` | `orb-v3-conservative-20-omat` | `ORB_MODEL`, `ORB_PRECISION`, `ORB_COMPILE` (default: off) |
 | `UPET` | `upet` / `UPETCalculator` | required local checkpoint or named model | none | `UPET_VERSION`, `UPET_NON_CONSERVATIVE`, `UPET_NEIGHBORLIST_DEVICE` / `UPET_NL_DEVICE` |
 | `TACE` | `TACE` / `TACEAseCalc` | required local checkpoint or named foundation model | none | `TACE_DTYPE`, `TACE_SPIN_ON`, `TACE_NEIGHBORLIST_BACKEND`, `TACE_FIDELITY_IDX` / `TACE_LEVEL` |
 | `EQUFLASH` | official `equflash` / `GGNN.common.calculator.UCalculator` | required local EquFlash or EquFlashV2 checkpoint file | none | checkpoint architecture is selected by GGNN metadata; `DEVICE=cpu` requests GGNN CPU mode, but checkpoints that depend on CUDA-only operators (including the validated V1 OAM runtime) still require CUDA |
@@ -229,6 +229,10 @@ it supports that concept.
 
 ## Known Backend-Specific Caveats
 
+- Local AlphaNet `.ckpt` files must contain the learned model parameters. The
+  calculator initializes fixed buffers such as ZBL constants. Use the upstream
+  `alphanet.state_dict` tool to convert Lightning checkpoints, with a prefix
+  and replacement that match the inference model's keys.
 - `BAM` imports `e3nn`. On installs with `e3nn < 0.5` and `torch >= 2.6`,
   `e3nn` itself can only be imported when `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD`
   is set; VPMDK's own MACE import sets it when `mace-torch` is installed, but
@@ -278,6 +282,24 @@ it supports that concept.
 - `PROPHET` requires a local checkpoint. `PROPHET_USE_KERNEL=0` is the portable
   default and works on CPU or CUDA. Set `PROPHET_USE_KERNEL=1` only with a CUDA
   `DEVICE` and a `prophet-mlip[kernel]` installation.
+
+## ORB
+
+With no `MODEL`, VPMDK uses the upstream weights for the registered
+`ORB_MODEL`. The default is `orb-v3-conservative-20-omat`.
+For a checkpoint path or URL, VPMDK can infer the registered architecture
+from a filename such as `orb-v3-conservative-inf-omat-20250404.ckpt`. It
+removes the extension and trailing release date, ignores case, and treats
+underscores and hyphens alike. The remaining name must match a registry key
+in full. If it does not match, set `ORB_MODEL` to the architecture used for
+training. An explicit `ORB_MODEL` takes precedence and VPMDK warns if the
+filename identifies a different registered architecture.
+
+The default `-20-` model caps the neighborhood at 20 atoms, which can cut
+through a coordination shell. For phonons, elastic constants, and finite
+differences with small displacements, use the matching `-inf-` checkpoint.
+It uses up to 120 neighbors within 6 Å. See the
+[phonopy supercell example](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_supercell_dfpt_force_constants/README.md).
 
 ## ALIGNN-FF
 

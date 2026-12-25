@@ -13,6 +13,7 @@ from vpmdk_client import add_client_subcommands
 from vpmdk_protocol import CLIENT_SUBCOMMANDS
 
 from .compat import vasp as vasp_compat
+from .charge_density import _preflight_deepcdp_options
 from .core_density import (
     frozen_core_density,
     read_workdir_frozen_cores,
@@ -21,6 +22,8 @@ from .core_density import (
     validate_frozen_core_grid,
 )
 from .io.inputs import _read_poscar_velocities
+from .settings.incar import _bcar_output_flag
+from .runtime.common import _apply_selective_dynamics_directions
 
 
 def _root():
@@ -439,13 +442,15 @@ def run_workdir(
             )[1],
         )
 
-    write_energy_csv = root._should_write_energy_csv(bcar)
-    write_lammps_traj = root._should_write_lammps_trajectory(bcar)
-    write_pseudo_scf = root._should_write_pseudo_scf(bcar)
-    write_chgcar = root._should_write_chgcar(bcar)
-    write_aeccar0 = _read_workdir_input(
+    write_energy_csv, write_lammps_traj, write_pseudo_scf, write_chgcar, write_aeccar0 = _read_workdir_input(
         "Invalid BCAR option",
-        lambda: root._coerce_bool_tag(bcar.get("WRITE_AECCAR0", "0"), "WRITE_AECCAR0"),
+        lambda: (
+            root._should_write_energy_csv(bcar),
+            root._should_write_lammps_trajectory(bcar),
+            root._should_write_pseudo_scf(bcar),
+            root._should_write_chgcar(bcar),
+            _bcar_output_flag(bcar, "WRITE_AECCAR0"),
+        ),
     )
     if write_aeccar0 and not write_chgcar:
         raise WorkdirInputError("WRITE_AECCAR0 requires WRITE_CHGCAR=1.")
@@ -458,6 +463,11 @@ def run_workdir(
     settings = _read_workdir_input(
         "Invalid INCAR settings", lambda: root._load_incar_settings(incar)
     )
+    if settings.nsw > 0 and settings.ibrion >= 0 and settings.ibrion not in {0, 1, 2, 3, 5, 6, 7, 8}:
+        raise root.UnsupportedInputError(
+            f"IBRION={settings.ibrion} is not implemented. "
+            "Supported modes are negative values, 0, 1, 2, 3, and 5 through 8."
+        )
     neb_mode = root._is_neb_like_incar(incar)
     _check_backend_output_capabilities(
         bcar,
@@ -574,6 +584,10 @@ def run_workdir(
                     converted, bcar, backend_tags=backend_tags
                 )
                 converted.wrap()
+                if settings.nsw > 0 and settings.ibrion in {0, 1, 2, 3}:
+                    _apply_selective_dynamics_directions(
+                        converted, andersen=settings.ibrion == 0 and settings.mdalgo == 1,
+                    )
                 root._apply_initial_magnetization(converted, incar)
                 return converted
 
@@ -625,6 +639,11 @@ def run_workdir(
                     "Invalid CHARGE_* option",
                     lambda: root._charge_density_options_from_bcar(bcar),
                 )
+                with root._working_directory(workdir_abs):
+                    _read_workdir_input(
+                        "Invalid DeepCDP configuration",
+                        lambda: _preflight_deepcdp_options(charge_options, atoms),
+                    )
                 if site_cores is not None:
                     if single_point or settings.ibrion in {5, 6, 7, 8}:
                         _read_workdir_input(
@@ -632,7 +651,7 @@ def run_workdir(
                             lambda: validate_frozen_core_grid(atoms, grid_shape, site_cores),
                         )
                     elif settings.ibrion == 0 or (
-                        settings.ibrion > 0 and settings.ibrion != 44 and settings.isif < 3
+                        settings.ibrion > 0 and settings.isif < 3
                     ):
                         _read_workdir_input(
                             "Invalid WRITE_AECCAR0 input",
@@ -721,19 +740,6 @@ def run_workdir(
                         initial_velocities=initial_velocities,
                     )
             else:
-                if settings.ibrion == 44:
-                    # Stock VASP's improved-dimer transition-state search. The
-                    # catch-all "other > 0 is a relaxation" branch silently ran
-                    # a BFGS energy MINIMIZATION -- moving AWAY from the saddle
-                    # point the user asked for -- with exit 0 and IBRION=44
-                    # echoed in every artifact. The VTST spelling of the same
-                    # method (ICHAIN=2) is already rejected; the stock spelling
-                    # gets the same honest refusal.
-                    raise root.UnsupportedInputError(
-                        "IBRION=44 (improved-dimer transition-state search) is "
-                        "not implemented; running it as a plain relaxation "
-                        "would minimize away from the requested saddle point."
-                    )
                 with root._working_directory(workdir_abs):
                     root.run_relaxation(
                         atoms,

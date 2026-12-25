@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Iterable
 
-from .io.vasp_compat import _pressure_volume_energy
+from .io.vasp_compat import _pressure_volume_energy, _write_contcar_snapshot
 from .models import CalculationResult, RunContext, RunStep
 
 
@@ -111,6 +111,7 @@ class VaspCompatObserver(RunObserver):
             ibrion=context.ibrion,
             potim=context.potim,
             mdalgo=context.mdalgo,
+            smass=context.smass,
             isif=context.isif,
             neb_mode=config.neb_mode,
             write_oszicar_pseudo_scf=config.write_pseudo_scf,
@@ -118,6 +119,7 @@ class VaspCompatObserver(RunObserver):
             neb_next_positions=config.neb_next_positions,
             pstress_kbar=config.pstress_kbar,
             nsw_requested=config.nsw_requested,
+            write_initial_contcar=config.write_contcar,
             # XDATCAR is written by on_step only for MD with write_xdatcar
             # (the same condition as the write below); preflighting it for
             # every mode aborted static runs over an inert XDATCAR node.
@@ -145,6 +147,8 @@ class VaspCompatObserver(RunObserver):
             sc_time=step.sc_time,
             strict_forces=config.strict_forces,
         )
+        if config.write_contcar and context.mode in {"md", "relax"} and step.advanced:
+            _write_contcar_snapshot(atoms)
         if context.mode == "md":
             if config.write_xdatcar and step.advanced:
                 _root()._write_xdatcar_step("XDATCAR", atoms, step.index - 1)
@@ -164,6 +168,11 @@ class VaspCompatObserver(RunObserver):
         if config is None or not config.enabled or self._recorder is None:
             return
         _root()._write_vasprun_xml(self._recorder, atoms)
+        if context.mode == "relax" and result.converged and (
+            config.nsw_requested is None or len(result.steps) <= config.nsw_requested
+        ):
+            with open("OUTCAR", "a", encoding="utf-8") as handle:
+                handle.write(" reached required accuracy - stopping structural energy minimisation\n\n")
         _root()._append_outcar_footer(self._recorder)
         if config.write_contcar:
             _root()._write_vasp_structure("CONTCAR", atoms, direct=True)

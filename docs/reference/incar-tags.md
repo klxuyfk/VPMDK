@@ -7,6 +7,9 @@ settings. Other tags can still be consumed by supported auxiliary flows such as
 CHGCAR grid selection or pseudo-SCF compatibility output, but tags outside the
 documented supported/auxiliary sets are ignored with a warning.
 
+The parser uses the first nonempty assignment for each tag. Start an
+assignment at the beginning of a line or after a semicolon.
+
 Supported tags:
 
 - `ISIF`
@@ -21,6 +24,7 @@ Supported tags:
 - `SYMPREC`
 - `MDALGO`
 - `SMASS`
+- `NBLOCK` for velocity scaling with `MDALGO=0` and `SMASS=-1`
 - `ANDERSEN_PROB`
 - `LANGEVIN_GAMMA`
 - `CSVR_PERIOD`
@@ -54,6 +58,10 @@ The parsed `IncarSettings` defaults are:
 
 ### Number Formats
 
+VPMDK strips a UTF-8 BOM, removes `#` and `!` comments, and joins backslash
+continuations before parsing. A repeated tag uses its first value and warns
+about later values that differ.
+
 A numeric value that the INCAR reader would silently turn into a *different*
 number is rejected with exit 1 rather than used:
 
@@ -72,7 +80,7 @@ several tags on one line separated by `;`, and values continued with a trailing
 | Tag | Meaning | Default / Behavior |
 |-----|---------|--------------------|
 | `NSW` | Ionic or MD step count | `0` |
-| `IBRION` | Run mode selector | `<0` single point, `0` MD, `5`/`6` finite-difference force constants, `7`/`8` force-constants compatibility output, other `>0` relaxation (`44` is rejected as unsupported); when omitted with `NSW>1`, VPMDK runs a single point and warns — real VASP would default to `0` (MD) |
+| `IBRION` | Run mode selector | `<0` single point, `0` MD, `1`–`3` relaxation, `5`/`6` finite-difference force constants, `7`/`8` force-constants compatibility output. Other non-negative values are input errors when `NSW>0`. If omitted with `NSW>1`, VPMDK runs a single point and warns. VASP defaults to `0` (MD) in that case. |
 | `EDIFFG` | Relaxation stop criterion | `<0` force threshold, `>0` energy threshold |
 | `ISIF` | Cell/stress mode | normalized to VPMDK-supported modes |
 | `PSTRESS` | External scalar pressure in kBar | affects relaxation when the cell volume can change. See [pressure and energy output](#pressure-and-energy-output). |
@@ -81,13 +89,14 @@ several tags on one line separated by `;`, and values continued with a trailing
 | `POTIM` | MD time step in fs, or finite-difference displacement in Angstrom for `IBRION=5`/`6` | `2.0`, except `0.015` for `IBRION=5`/`6` when omitted. As a displacement it must be at least `1e-6` Angstrom: smaller values underflow the double-precision positions and would produce an all-zero or noise-dominated Hessian |
 | `NFREE` | finite-difference displacement stencil for `IBRION=5`/`6` | omitted values use `2`; supported values are `1`, `2`, and `4` |
 | `SYMPREC` | symmetry tolerance for `IBRION=6`/`8` atom-orbit reduction | `1e-5` |
-| `MDALGO` | MD integrator / thermostat selection | `0`. `MDALGO=2`/`4` (Nose-Hoover chain) rejects POSCAR selective dynamics: ASE's chain integrator ignores constraints in its internal momenta, which distorts the sampled temperature far below `TEBEG`; use `MDALGO=1`, `3`, or `5` for constrained MD |
-| `SMASS` | Nose-Hoover damping time in fs / fallback selector | can auto-promote `MDALGO`; read as a damping TIME in fs, not as VASP's Nose mass, so the numbers are not interchangeable. When omitted the damping time is `100 * POTIM` fs; a value below `10 * POTIM` is reported as strong coupling |
-| `ANDERSEN_PROB` | Andersen collision probability | used only with `MDALGO=1`. Note: Andersen freezes the center of mass while the reported temperature divides by all 3N DOF, so OSZICAR/stdout read ≈(3N−3)/3N of `TEBEG` (VASP reports over 3N−3); the sampled ensemble itself is at `TEBEG`; when omitted, VPMDK defaults to **0.1** collisions per atom per step and warns — real VASP defaults to 0 (collision-free NVE); write `ANDERSEN_PROB = 0.0` for VASP's default behavior |
-| `LANGEVIN_GAMMA` | Langevin friction in 1/ps | used only with `MDALGO=3` |
-| `CSVR_PERIOD` | Bussi relaxation time in fs | used only with `MDALGO=5`; when omitted the default is `100 * POTIM` fs, so writing `CSVR_PERIOD = 100` is NOT the same as omitting it unless `POTIM = 1`. Unlike `NHC_PERIOD`, this tag is read in fs, not in MD steps. Must be positive |
-| `NHC_NCHAINS` | Nose-Hoover chain length | used with `MDALGO=2` or `4`; must be between 1 and 100 (chains beyond ~10 links have no physical effect, and the integrator's cost grows linearly with the length) |
-| `NHC_PERIOD` | Nose-Hoover chain damping period in MD steps | VPMDK uses `NHC_PERIOD * POTIM` as the ASE damping time |
+| `MDALGO` | Fixed-cell MD integrator | Defaults to `0`. See [MDALGO and SMASS](#mdalgo-and-smass). Constrained MD supports `1`, `2` with `SMASS>=0`, `3`, and `5`. The ASE chain used by `4` requires unconstrained atoms. |
+| `SMASS` | Nosé mass or special velocity mode | Defaults to `-3`. Only `MDALGO=0` and `2` use it. A positive value is a mass in amu. |
+| `NBLOCK` | Velocity scaling interval in steps | Defaults to `1`. Used only with `MDALGO=0` and `SMASS=-1`. Integers below `1` are treated as `1` with a warning. Trajectory output keeps every step. |
+| `ANDERSEN_PROB` | Andersen collision probability per atom per step | `MDALGO=1`. VPMDK defaults to `0.1` and warns. VASP defaults to `0`. Andersen leaves center-of-mass motion free with atomic constraints and fixes it otherwise. Selective dynamics that mix Cartesian components are unsupported with Andersen. |
+| `LANGEVIN_GAMMA` | Langevin friction in 1/ps | `MDALGO=3`. VPMDK defaults to `1.0` per ps. Center-of-mass motion is free. |
+| `CSVR_PERIOD` | Bussi relaxation time in fs | `MDALGO=5`. Defaults to `100 * POTIM` fs. Must be positive. |
+| `NHC_NCHAINS` | Nosé–Hoover chain length | `MDALGO=4`. Defaults to `3` and accepts lengths from 1 to 100. |
+| `NHC_PERIOD` | Nosé–Hoover chain damping time in MD steps | `MDALGO=4`. VPMDK uses `NHC_PERIOD * POTIM` as the ASE damping time, with a default of `100 * POTIM`. |
 | `MAGMOM` | Initial magnetic moments | VASP-like parsing including `N*value` (repeat expansion is bounded at 1e6 values per tag, counting the product of nested `N*M*value` factors); **inert for results** — attached as ASE initial moments, but no supported backend reads initial moments (they only predict moments as outputs), so FM/AFM orderings produce identical energies; a warning discloses this |
 | `IMAGES` | NEB image count hint | also triggers NEB-like mode detection |
 | `ICHAIN` | VTST chain method selector | only `0`/unset NEB is implemented |
@@ -95,6 +104,10 @@ several tags on one line separated by `;`, and values continued with a trailing
 | `LCLIMB` | NEB climbing-image flag | truthy values enable climbing-image ASE NEB; when omitted, VPMDK runs **plain NEB** and warns — VTST's documented default is `.TRUE.`, so write `LCLIMB = .TRUE.` for VTST's default behavior (a plain band underestimates the barrier) |
 | `LNEBCELL` | VTST NEB cell-relaxation flag | recognized but not implemented; fixed-cell NEB is used |
 | `SPRING` | NEB spring constant | negative VTST values are converted to positive ASE spring magnitudes |
+
+NEB runs with numbered images and `NSW>0` reject `IBRION=5`–`8`. Use a
+negative value for single points, `0` for independent image MD, or `1`–`3`
+for band optimization.
 
 For the `IBRION=5`/`6`/`7`/`8` force-constants compatibility path, see
 [VASP Force-Constants Compatibility](../development/force-constants.md).
@@ -155,21 +168,41 @@ Rules:
 
 ## MDALGO and SMASS
 
-If `MDALGO` is explicitly set, that value is used. The implemented algorithms are
-`0` (velocity-Verlet NVE), `1` (Andersen), `2`/`4` (Nose-Hoover chain), `3`
-(Langevin) and `5` (CSVR). Any other value warns and runs `MDALGO=0`; the
-fallback is also what `OUTCAR` and `vasprun.xml` then report, so the recorded
-ensemble matches the trajectory.
+| `MDALGO` | `SMASS` | Behavior |
+|----------|---------|----------|
+| Omitted or `0` | Omitted, `-3`, or other negative values except `-1` and `-2` | Velocity-Verlet NVE |
+| Omitted or `0` | `0` or positive | Single-variable Nosé–Hoover NVT |
+| Omitted or `0` | `-1` | Scale velocities on steps `1`, `1 + NBLOCK`, and so on, with velocity-Verlet between scaling steps |
+| Omitted or `0` | `-2` | Constant-velocity motion with energies and forces recorded each step |
+| `2` | Omitted or negative | Velocity-Verlet NVE |
+| `2` | `0` or positive | Single-variable Nosé–Hoover NVT |
+| `1`, `3`, `4`, `5` | Any | Andersen, Langevin, Nosé–Hoover chain, or CSVR, respectively. VPMDK warns if `SMASS` is supplied. |
 
-If `MDALGO=0` and `SMASS` is provided:
+For `SMASS=0`, the Nosé mass is
+`Q = 2 Nf kB max(TEBEG, TEEND) (40 POTIM / 2π)²`, giving a period of
+40 steps at the higher target temperature. Positive `SMASS` sets
+`Q = SMASS × (1 amu) × |a1|²` using the first cell vector. A zero Nosé mass
+selects NVE. The thermostat targets `Nf kB T / 2` kinetic energy. `Nf` is
+`3N−3` without atomic constraints and the number of movable components with
+constraints, with a fallback of `3N` when the count is zero.
+VPMDK warns when a positive `SMASS` gives a period shorter than 10 MD steps.
 
-- `SMASS < 0` -> `MDALGO=3` (Langevin)
-- `SMASS > 0` -> `MDALGO=2` (Nose-Hoover)
+The reported temperature is `2K / (kB × degrees of freedom)`, where `K` is
+the kinetic energy. All INCAR modes selected by `MDALGO=0` or `2` use `Nf`,
+including NVE, velocity scaling, and constant-velocity motion. Unsupported
+`MDALGO` values that fall back to NVE also use `Nf`. `MDALGO=1`,
+`3`, `4`, and `5` and the Python API use ASE's count of `3N` minus the
+components removed by constraints. Unconstrained Andersen fixes the center
+of mass but reports temperature over `3N`, giving about `(3N−3)/3N` of
+`TEBEG` at equilibrium. The first reported temperature can differ from
+`TEBEG` because it comes from the actual velocities after the first step.
 
-`SMASS` does not promote an out-of-range `MDALGO`: an explicit unsupported value
-runs NVE, as the warning says.
-
-This mirrors the compatibility behavior already covered by regression tests.
+For thermostat ramps and interval scaling, the target at step `i` is
+`TEBEG + (TEEND - TEBEG) * i / NSW`. The single-variable Nosé mass stays
+fixed during the ramp. NVE ignores `TEEND` and reports when it differs from
+`TEBEG`. Unsupported `MDALGO` values warn and use NVE. OUTCAR and
+`vasprun.xml` record the input values or the defaults `MDALGO=0` and
+`SMASS=-3`.
 
 ## Thermostat Parameters
 
@@ -218,7 +251,7 @@ VPMDK considers an `INCAR` NEB-like when any of the following is true:
 That detection only controls the CLI compatibility workflow; it does not create
 NEB outputs unless numbered image directories are present.
 
-With numbered image directories and `NSW > 0`, `IBRION > 0`, and `ICHAIN=0` or
+With numbered image directories and `NSW > 0`, `IBRION=1`–`3`, and `ICHAIN=0` or
 unset, VPMDK runs a spring-coupled ASE NEB optimization. It writes VASP-like
 outputs in each image directory and parent aggregate `OUTCAR`, `OSZICAR`, and
 `vasprun.xml` files from the final band. `NSW <= 0`/`IBRION < 0` still runs

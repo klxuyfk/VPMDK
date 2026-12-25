@@ -1,3 +1,6 @@
+cuequivariance or cuequivariance_torch is not available. Cuequivariance acceleration will be disabled.
+DeepCDP SOAP: species=['Si'], rcut=10.0, nmax=5, lmax=5, sigma=1.0, periodic=True, weighting={'function': 'poly', 'r0': 3.0, 'c': 4.0, 'm': 2.0}. Model density unit: e/bohr3.
+api_CHGCAR: integrated electron count = 32.33575712
 backend=DEEPCDP
 grid_shape=(24, 24, 24)
 density_shape=(24, 24, 24)

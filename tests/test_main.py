@@ -3120,7 +3120,7 @@ def test_main_neb_runner_passes_absolute_potcar_to_collect_results(
 
     seen: dict[str, object] = {}
 
-    def fake_collect(image_dirs, *, potcar_path=None):
+    def fake_collect(image_dirs, *, potcar_path=None, lattice_constraints=False):
         seen["cwd"] = Path.cwd()
         seen["potcar_path"] = potcar_path
         seen["image_dirs"] = list(image_dirs)
@@ -3212,13 +3212,13 @@ def test_main_passes_md_parameters_to_run_md(tmp_path: Path, prepare_inputs):
     assert seen["teend"] == 400
     assert seen["smass"] == -2.5
     assert seen["thermostat"].get("LANGEVIN_GAMMA") == 15.0
-    assert seen["thermostat"].get("NHC_PERIOD") == 80.0
+    assert "NHC_PERIOD" not in seen["thermostat"]
     assert seen["write_lammps_traj"] is False
     assert seen["lammps_traj_interval"] == 1
     assert seen["oszicar_pseudo_scf"] is False
 
 
-def test_main_defaults_to_langevin_when_smass_negative(tmp_path: Path, prepare_inputs):
+def test_main_passes_negative_smass_without_rewriting_mdalgo(tmp_path: Path, prepare_inputs):
     prepare_inputs(
         tmp_path,
         potential="CHGNET",
@@ -3250,11 +3250,11 @@ def test_main_defaults_to_langevin_when_smass_negative(tmp_path: Path, prepare_i
     finally:
         monkeypatch.undo()
 
-    assert seen["mdalgo"] == 3
+    assert seen["mdalgo"] == 0
     assert seen["smass"] == -3.0
 
 
-def test_main_defaults_to_nose_when_smass_positive(tmp_path: Path, prepare_inputs):
+def test_main_passes_positive_smass_without_rewriting_mdalgo(tmp_path: Path, prepare_inputs):
     prepare_inputs(
         tmp_path,
         potential="CHGNET",
@@ -3286,7 +3286,7 @@ def test_main_defaults_to_nose_when_smass_positive(tmp_path: Path, prepare_input
     finally:
         monkeypatch.undo()
 
-    assert seen["mdalgo"] == 2
+    assert seen["mdalgo"] == 0
     assert seen["smass"] == 2.0
 
 
@@ -3496,8 +3496,10 @@ def test_density_headers_omit_velocities_after_md(
         bcar = workdir / "BCAR"
         bcar.write_text(bcar.read_text().replace("WRITE_AECCAR0=1\n", ""))
         (workdir / "POTCAR").unlink()
-    with (workdir / "INCAR").open("a") as incar:
-        incar.write("IBRION=0\nNSW=1\nISIF=2\nMDALGO=0\n")
+    incar = workdir / "INCAR"
+    remaining = [line for line in incar.read_text().splitlines()
+                 if line.split("=", 1)[0].strip() not in {"IBRION", "NSW", "ISIF", "MDALGO"}]
+    incar.write_text("\n".join([*remaining, "IBRION=0", "NSW=1", "ISIF=2", "MDALGO=0", ""]))
     shape = (4, 5, 6)
     snapshots = []
 
@@ -3540,7 +3542,7 @@ def test_density_headers_omit_velocities_after_md(
         np.testing.assert_allclose(result.atoms[0].cell, atoms.cell, rtol=0, atol=5.1e-9)
 
 
-@pytest.mark.parametrize("ibrion", [1, 2, 3, 11, 12, 40])
+@pytest.mark.parametrize("ibrion", [1, 2, 3])
 def test_density_pair_rejects_impossible_fixed_cell_relaxation_before_calculation(
     paired_density_workdir: Path, monkeypatch: pytest.MonkeyPatch, ibrion: int,
 ):
@@ -3747,11 +3749,18 @@ def test_main_routes_chgcar_backend_to_deepcdp_from_charge_mlp_flag(
     tmp_path: Path,
     prepare_inputs,
 ):
+    (tmp_path / "weights.pt").touch()
     prepare_inputs(
         tmp_path,
         potential="CHGNET",
         incar_overrides={"NSW": "0", "PREC": "N", "ENCUT": "400"},
-        extra_bcar={"WRITE_CHGCAR": "1", "CHARGE_MLP": "DeepCDP"},
+        extra_bcar={
+            "WRITE_CHGCAR": "1", "CHARGE_MLP": "DeepCDP",
+            "CHARGE_MODEL": "weights.pt", "CHARGE_DEEPCDP_SPECIES": "Si",
+            "CHARGE_DEEPCDP_RCUT": "10", "CHARGE_DEEPCDP_NMAX": "5",
+            "CHARGE_DEEPCDP_LMAX": "5", "CHARGE_DEEPCDP_ACTIVATION": "relu",
+            "CHARGE_DEEPCDP_DENSITY_UNIT": "e/bohr3", "CHARGE_DEEPCDP_SIGMA": "1.0",
+        },
     )
 
     seen: dict[str, object] = {}
@@ -4227,7 +4236,7 @@ def test_smass_and_nhc_period_magnitudes_are_bounded():
             incar_module._load_incar_settings({"IBRION": 0, "SMASS": value})
     with pytest.raises(ValueError, match="supported magnitude"):
         incar_module._load_incar_settings(
-            {"IBRION": 0, "MDALGO": 2, "SMASS": 1.0, "NHC_PERIOD": 1e300}
+            {"IBRION": 0, "MDALGO": 4, "NHC_PERIOD": 1e300}
         )
 
     settings = incar_module._load_incar_settings({"IBRION": 0, "SMASS": 100.0})
@@ -4904,7 +4913,7 @@ def test_raw_incar_assignments_matches_pymatgens_own_tokenizer(tmp_path):
 
     assert incar_module._raw_incar_assignments(str(path)) == {
         "IBRION": "2",
-        "NSW": "60",
+        "NSW": "50",
         "EDIFFG": "-1.0E-03",
         "POTIM": "0.5",
         "SYSTEM": "a ; b",

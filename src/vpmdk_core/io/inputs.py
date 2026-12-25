@@ -210,12 +210,19 @@ def parse_key_value_file(path: str, *, warn_unknown_tags: bool = True) -> Dict[s
     # FIRST key parse as "\ufeffMLP". The requested backend was then silently
     # replaced by the CHGNET default with no warning at all.
     with open(path, encoding="utf-8-sig") as f:
-        for line in f:
+        for line_number, line in enumerate(f, start=1):
             for comment in ("#", "!"):
                 if comment in line:
                     line = line.split(comment, 1)[0]
             line = line.strip()
-            if not line or "=" not in line:
+            if not line:
+                continue
+            if "=" not in line:
+                tag = re.split(r"[:\s]", line, maxsplit=1)[0].upper()
+                location = f"BCAR line {line_number}: {ascii(line)}"
+                if tag in _known_bcar_tags():
+                    raise ValueError(f"{location}. Write this setting as {tag}=value.")
+                print(f"Warning: {location} has no '=' and will be ignored.")
                 continue
             k, v = line.split("=", 1)
             data[k.strip().upper()] = v.strip()

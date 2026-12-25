@@ -101,7 +101,10 @@ fixed-cell NVE and NVT molecular dynamics.
 - [Force constants](cli-workflows.md#force-constants) use finite differences
   with `IBRION=5` or `6`. The `7` and `8` modes also use finite differences
   and write compatible force-constant output. See the
-  [phonopy example](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_vasp_finite_difference/README.md).
+  [primitive-cell example](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_vasp_finite_difference/README.md)
+  for Γ-point frequencies and the
+  [phonopy supercell example](https://github.com/klxuyfk/VPMDK/blob/main/examples/phonopy_supercell_dfpt_force_constants/README.md)
+  for force constants used away from Γ.
 - [Molecular dynamics](cli-workflows.md#molecular-dynamics) uses `IBRION=0`
   with `NSW > 0`. `MDALGO` selects velocity-Verlet, Andersen, Nose-Hoover
   chain, Langevin, or Bussi/CSVR. See the
@@ -114,7 +117,7 @@ velocities for MD.
 
 An all-zero velocity block is ignored and VPMDK initializes velocities from `TEBEG`.
 The thermostat starts with fresh state. For velocity handling and
-the meaning of `SMASS` as a damping time in fs, see
+the `MDALGO` and `SMASS` settings, see
 [Molecular Dynamics](cli-workflows.md#molecular-dynamics).
 
 ## Can I reuse one loaded model for many short calculations?

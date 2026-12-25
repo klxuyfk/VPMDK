@@ -10,14 +10,15 @@ Rules:
 - `#` and `!` start comments
 - blank lines are ignored
 - `NNP` is accepted as a legacy alias for `MLP`
+- a line beginning with a known tag requires `=`. Other lines without `=`
+  produce a warning and are ignored.
 
 Boolean parsing for tags that expect booleans:
 
-- true: `1`, `true`, `yes`, `on`
-- false: `0`, `false`, `no`, `off`
+- true: `1`, `true`, `T`, `.TRUE.`, `.T.`, `yes`, `on`
+- false: `0`, `false`, `F`, `.FALSE.`, `.F.`, `no`, `off`
 
-Unknown tags are preserved in the parsed mapping but have no effect unless a
-backend or helper explicitly consumes them.
+Unrecognized boolean values are input errors. Unknown tags are ignored with a warning.
 
 ## Core Selection Tags
 
@@ -55,6 +56,8 @@ the complete authority and mismatch behavior.
 | `WRITE_CHGCAR` | run charge-density prediction after the main run | `0` |
 | `WRITE_AECCAR0` | also write a frozen-core `AECCAR0` from the workdir's PAW `POTCAR` on the same grid; requires `WRITE_CHGCAR=1` | `0` |
 | `FORCE_CONSTANTS_DISPLACEMENT` | VPMDK finite-difference displacement in Angstrom for `IBRION=7`/`8`; `IBRION=5`/`6` use `POTIM` instead | `0.01`; must be at least `1e-6` Angstrom and a plain number (a corrupted token such as `1D-2` is rejected, not read as its leading digits) |
+
+An empty value for an output flag uses the default.
 
 See
 [VASP Force-Constants Compatibility](../development/force-constants.md) for the
@@ -116,7 +119,8 @@ server mode), not as a retryable calculation failure.
 | `CHARGE_DEEPCDP_RCUT` | SOAP cutoff |
 | `CHARGE_DEEPCDP_NMAX` | SOAP radial basis size |
 | `CHARGE_DEEPCDP_LMAX` | SOAP angular basis size |
-| `CHARGE_DEEPCDP_SIGMA` | SOAP Gaussian width |
+| `CHARGE_DEEPCDP_SIGMA` | SOAP Gaussian width used in training, required unless supplied as `sigma` in metadata |
+| `CHARGE_DEEPCDP_DENSITY_UNIT` | output unit of the checkpoint, `e/bohr3` or `e/A3`. Required unless supplied as `density_unit` in metadata. Use `e/bohr3` for upstream weights |
 | `CHARGE_DEEPCDP_PERIODIC` | SOAP periodic flag |
 | `CHARGE_DEEPCDP_ACTIVATION` | network activation name |
 | `CHARGE_DEEPCDP_WEIGHTING_FUNCTION` | weighting function name |
@@ -145,7 +149,14 @@ molecular crystals, and layered materials) generally need a `*_PLUS_D3` mode.
 
 ### ORB
 
-- `ORB_MODEL`
+- `ORB_MODEL` selects the upstream architecture. With a local checkpoint or
+  URL in `MODEL`, VPMDK infers the architecture only from a full registry-key
+  match after removing the extension and optional `-YYYYMMDD` suffix and
+  normalizing case, hyphens and underscores. Otherwise `ORB_MODEL` is required.
+  An explicit value takes precedence and produces a warning if it conflicts
+  with a recognized filename. See [ORB](backends.md#orb).
+  A resident request using the same `MODEL` can omit `ORB_MODEL` to inherit
+  the architecture loaded at startup.
 - `ORB_PRECISION`
 - `ORB_COMPILE` (default: `0`)
 

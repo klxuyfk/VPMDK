@@ -309,12 +309,13 @@ def test_server_matlantis_reuses_estimator_and_matches_one_shot(
         return estimator
 
     monkeypatch.setattr(vpmdk, "MatlantisEstimator", build_estimator)
-    calculator, tags, base_dir = _load_backend_for_server(str(startup), None)
+    calculator, tags, base_dir, model_snapshot = _load_backend_for_server(str(startup), None)
     assert len(estimators) == 1
 
     socket_path = tmp_path / "matlantis.sock"
     server = VPMDKServer(
-        str(socket_path), calculator, tags, backend_base_dir=base_dir,
+        str(socket_path), calculator, tags,
+        backend_base_dir=base_dir, model_snapshot=model_snapshot,
     )
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
@@ -848,13 +849,14 @@ def test_server_deepmd_explicit_type_map_optional(tmp_path: Path, data_dir: Path
     )
     _write_inputs(request, data_dir, "", incar_text=INCAR_MD_SMOKE)
 
-    calculator, tags, base_dir = _load_backend_for_server(str(startup), None)
+    calculator, tags, base_dir, model_snapshot = _load_backend_for_server(str(startup), None)
     socket_path = tmp_path / "deepmd.sock"
     server = VPMDKServer(
         str(socket_path),
         calculator,
         tags,
         backend_base_dir=base_dir,
+        model_snapshot=model_snapshot,
     )
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()

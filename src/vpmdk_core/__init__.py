@@ -472,8 +472,6 @@ from .backends.eqnorm import (
     _resolve_eqnorm_download_url,
     _resolve_eqnorm_named_model_spec,
     _resolve_eqnorm_variant,
-    _stage_eqnorm_checkpoint,
-    _temporarily_stage_eqnorm_local_checkpoint,
 )
 from .backends.fairchem import (
     _FairChemV1PredictorCalculator,

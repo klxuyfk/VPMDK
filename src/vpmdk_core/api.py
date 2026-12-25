@@ -367,6 +367,7 @@ def md(
     temperature_end: float | None = None,
     thermostat_kwargs: dict[str, float] | None = None,
     smass: float | None = None,
+    initialize_velocities: bool | None = None,
     observer=None,
     compatibility: VaspCompatConfig | None = None,
 ) -> MDResult:
@@ -385,6 +386,7 @@ def md(
         temperature_end=temperature_end,
         thermostat_kwargs=dict(thermostat_kwargs or {}),
         smass=smass,
+        initialize_velocities=initialize_velocities,
     )
     context = RunContext(
         mode="md",
@@ -393,6 +395,7 @@ def md(
         potim=config.timestep_fs,
         mdalgo=config.effective_mdalgo,
         vasp_compat=compatibility,
+        smass=config.compat.incar_smass if config.compat is not None else None,
     )
     return execute_md(
         atoms,

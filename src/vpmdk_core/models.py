@@ -323,10 +323,13 @@ class MDConfig:
     thermostat_kwargs: dict[str, float] = field(default_factory=dict)
     smass: float | None = None
     compat: VaspMDConfig | None = None
+    initialize_velocities: bool | None = None
 
     def __post_init__(self) -> None:
         steps = _coerce_non_negative_int(self.steps, field_name="MDConfig.steps")
         object.__setattr__(self, "steps", steps)
+        if self.initialize_velocities is not None and not isinstance(self.initialize_velocities, bool):
+            raise ValueError("MDConfig.initialize_velocities must be True, False, or None.")
 
     @property
     def effective_mdalgo(self) -> int:
@@ -355,6 +358,7 @@ class RunContext:
     potim: float | None = None
     mdalgo: int | None = None
     vasp_compat: VaspCompatConfig | None = None
+    smass: float | None = None
 
 
 @dataclass(frozen=True)

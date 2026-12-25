@@ -23,14 +23,14 @@ if ! command -v phonopy >/dev/null 2>&1; then
 fi
 
 if [[ -z "${ORB_MODEL_PATH:-}" ]]; then
-  echo "Set ORB_MODEL_PATH=/path/to/orb.ckpt before running." >&2
+  echo "Set ORB_MODEL_PATH to the orb-v3-conservative-inf-omat checkpoint before running." >&2
   exit 1
 fi
 
 ORB_MODEL_PATH=$(resolve_path "${ORB_MODEL_PATH}")
 if [[ ! -f "${ORB_MODEL_PATH}" ]]; then
   echo "ORB checkpoint not found: ${ORB_MODEL_PATH}" >&2
-  echo "Set ORB_MODEL_PATH=/path/to/orb.ckpt or edit BCAR before running." >&2
+  echo "Set ORB_MODEL_PATH to the downloaded orb-v3-conservative-inf-omat checkpoint." >&2
   exit 1
 fi
 
@@ -49,7 +49,11 @@ sed -i "s|^MODEL=.*|MODEL=${ORB_MODEL_PATH}|" "${WORK_DIR}/BCAR"
   cd "${WORK_DIR}"
   phonopy -d --dim "${PHONOPY_DIM}" > phonopy_supercell.log 2>&1
   cp SPOSCAR POSCAR
-  PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}" "${PYTHON_BIN}" -m vpmdk > vpmdk.log 2>&1
+  PYTHONPATH="${REPO_ROOT}/src${PYTHONPATH:+:${PYTHONPATH}}" "${PYTHON_BIN}" -m vpmdk > vpmdk.log 2>&1 || {
+    status=$?
+    cat vpmdk.log >&2
+    exit "${status}"
+  }
   phonopy --fc vasprun.xml > phonopy_fc.log 2>&1
 )
 

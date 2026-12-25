@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import os
 from pathlib import Path
 import sys
@@ -20,6 +21,9 @@ import vpmdk.compat.vasp as vasp_compat
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Predict the Si charge grid with DeepCDP.")
+    parser.add_argument("--output", type=Path, default=HERE / "api_CHGCAR")
+    args = parser.parse_args()
     atoms = read(HERE / "POSCAR")
     incar = Incar.from_file(HERE / "INCAR")
 
@@ -36,11 +40,13 @@ def main() -> None:
         soap_nmax=5,
         soap_lmax=5,
         soap_sigma=1,
+        density_unit="e/bohr3",
         soap_periodic=True,
         activation="relu",
+        weighting={"function": "poly", "r0": 3, "c": 4, "m": 2},
     )
 
-    output_path = HERE / "api_CHGCAR"
+    output_path = args.output
     vasp_compat.write_chgcar(
         output_path,
         atoms,

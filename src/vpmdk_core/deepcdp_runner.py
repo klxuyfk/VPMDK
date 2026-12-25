@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from ase import Atoms
+from ase import Atoms, units
 
 
 def _parse_args() -> argparse.Namespace:
@@ -32,6 +32,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--soap-nmax", type=int, help="SOAP radial basis count.")
     parser.add_argument("--soap-lmax", type=int, help="SOAP angular basis count.")
     parser.add_argument("--soap-sigma", type=float, help="SOAP Gaussian width.")
+    parser.add_argument("--density-unit", help="Units returned by the model: e/bohr3 or e/A3.")
     parser.add_argument(
         "--soap-periodic",
         choices=("0", "1"),
@@ -149,7 +150,34 @@ def _resolve_activation(args: argparse.Namespace, metadata: dict[str, Any]) -> s
     return aliases[normalized]
 
 
+def _resolve_density_unit(value: Any) -> str:
+    unit = "".join(str(value or "").casefold().split()).replace("^", "").replace("³", "3")
+    if unit == "e/bohr3":
+        return "e/bohr3"
+    if unit in {"e/a3", "e/å3", "e/ang3", "e/angstrom3", "e/ångström3"}:
+        return "e/A3"
+    raise ValueError(
+        "Set CHARGE_DEEPCDP_DENSITY_UNIT or metadata density_unit to e/bohr3 or e/A3. "
+        "Use e/bohr3 for the upstream DeepCDP weights."
+    )
+
+
+def _required_density_settings(
+    density_unit: str | None, sigma: float | None, metadata: dict[str, Any],
+) -> tuple[str, float]:
+    unit = _resolve_density_unit(_override(density_unit, metadata.get("density_unit")))
+    raw_sigma = _override(sigma, metadata.get("sigma"))
+    try:
+        sigma = float(raw_sigma)
+    except (TypeError, ValueError):
+        sigma = float("nan")
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError("Set CHARGE_DEEPCDP_SIGMA or metadata sigma to the positive SOAP width used in training.")
+    return unit, sigma
+
+
 def _resolve_config(args: argparse.Namespace, metadata: dict[str, Any], atoms) -> dict[str, Any]:
+    density_unit, sigma = _required_density_settings(args.density_unit, args.soap_sigma, metadata)
     soap_periodic = _override(args.soap_periodic, metadata.get("periodic"))
     if soap_periodic is None:
         periodic = bool(np.any(atoms.get_pbc()))
@@ -163,7 +191,8 @@ def _resolve_config(args: argparse.Namespace, metadata: dict[str, Any], atoms) -
         "rcut": _override(args.soap_rcut, metadata.get("rcut")),
         "nmax": _override(args.soap_nmax, metadata.get("nmax")),
         "lmax": _override(args.soap_lmax, metadata.get("lmax")),
-        "sigma": _override(args.soap_sigma, metadata.get("sigma", 0.5)),
+        "sigma": sigma,
+        "density_unit": density_unit,
         "periodic": periodic,
         "activation": _resolve_activation(args, metadata),
         "weighting": _resolve_weighting(args, metadata),
@@ -360,7 +389,9 @@ def main() -> int:
         device_arg=args.device,
         source_dir=args.source_dir,
     )
-    np.savez(args.output, density=density)
+    if config["density_unit"] == "e/bohr3":
+        density = density / units.Bohr**3
+    np.savez(args.output, density=density, config=json.dumps(config))
     return 0
 
 
