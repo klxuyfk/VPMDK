@@ -167,6 +167,13 @@ automated or shared-system workflow.
 - [Runnable examples](https://github.com/klxuyfk/VPMDK/blob/main/examples/README.md)
 - [Report a bug](https://github.com/klxuyfk/VPMDK/issues/new/choose)
 
+## About the name
+
+VPMDK stands for *VASP-Protocol Machine-learning Dynamics Kit*. The name comes
+from “VasP-MoDoKi”. In Japanese, *modoki* (もどき) describes something that looks
+like the real thing but is not. VPMDK works with VASP-style files, but it is
+not VASP.
+
 ## Citation
 
 Cite the [Zenodo archive](https://doi.org/10.5281/zenodo.20236617) for VPMDK
